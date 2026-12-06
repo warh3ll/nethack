@@ -215,6 +215,31 @@ The game should be fully playable on a phone. Touch play keeps the same rules as
 - Permanent upgrades are account-wide. Storage is browser localStorage (the only option on itch.io), so clearing site data wipes progress.
 - More progression TBD
 
+## 9b. Online co-op
+
+Two players play one run together online. Solo play keeps every rule above; the rules below apply only to a co-op run. Couch co-op (two players on one screen) is not planned.
+
+- **How it works (decided):** one player **hosts**: the run is played out in the host's browser, and the other player (the **guest**) sends their input and is shown what happens. The host has no lag, and the guest sees the world a moment late. The browsers find each other through a free public connection service (PeerJS), which can be swapped for our own later.
+- **Party size (decided):** 2 players.
+- **Lobby (decided):** the main menu gets a co-op entry. **Host** creates a room and shows a short room code and a join link; **Join** takes a code (or opens the link). Both players see each other in the lobby, ready up, and the host starts the run. The host's seed is used for the run. Each player brings their own save: their own installed cyberware applies to their own character, and credits and blueprints are banked into their own save when the run ends.
+- **No pause (decided):** the world never pauses or slows in co-op.
+  - **Level-ups:** when a level-up is waiting, the HUD shows an indicator, and the player opens the picker with **Tab** whenever they choose; the world keeps running while it is open. Several level-ups can wait at once. On touch, the indicator itself is the button _(my call)_.
+  - **Hacks:** typing a hack prompt does not slow the world. Guarding the player who types is the teammate's job.
+  - **Data caches:** the take/discard choice doesn't pause either _(follows from the above)_.
+  - **Pause:** Escape/P opens no pause screen; quitting needs a menu that doesn't stop the run _(my call)_.
+- **Downed and revive (decided):** at 0 HP a player goes **down** instead of dying. A teammate standing inside a **30 px revive ring** around them for **5 seconds** raises them. The run is lost when both players are down at the same time. _(my call, change if you disagree: enemies ignore a downed player; a downed player doesn't bleed out; leaving the ring restarts the revive, taking damage doesn't; a revived player comes back with 30% HP. Numbers in `balance.ts`.)_
+- **XP (decided):** each player levels on their own. A player's own kills give them 100% of the XP, the teammate's kills give them 50%, at any distance.
+- **Credits, caches and blueprints (decided):** everyone gets everything. A credit chip picked up by either player gives both players the full amount. A cache opened by either player gives each player their own roll and their own take/discard choice. A blueprint found by either player is found for both.
+- **Splitting up (decided):** allowed freely, anywhere on the map. The compass points each player to their own closest objective.
+- **Spawning (decided):** enemies spawn around each player using the normal rules (active ranges, top-up density, quiet zones, hordes). Where the players are together, the swarm is **somewhat bigger** than solo: spawn rate, top-up density, horde size and the enemy cap get a multiplier for the second player (a placeholder like x1.5, in `balance.ts`), but it never doubles. Enemies far from **both** players are removed.
+- **Shared run:** objectives, factories, ATMs, camera poles and the minimap are shared: a camera pole hacked by one player gives both players the minimap.
+- **Extraction (decided):** every player who isn't down must be inside the exit ring for the countdown.
+- **Still open (TBD):**
+  - Hacks: can either player type the prompts, and does a hack count as "in range" with only the teammate near the server?
+  - Connect servers: can only the player carrying the cable attach it?
+  - Disconnects: if the guest leaves, the host plays on solo. If the host leaves, the run ends for the guest. Should the guest keep that run's credits (it isn't their fault) or forfeit them, as when quitting?
+  - Does the level-up picker give any protection while open (the run keeps going)?
+
 ## 10. Setting, art and audio
 
 - **Setting:** cyberpunk.
@@ -226,7 +251,7 @@ The game should be fully playable on a phone. Touch play keeps the same rules as
 
 **Prototype (current target):** one character, one starting skill, 10 slots (5 active skill, 5 passive), 12 skills (7 damage, 5 passives), one enemy type growing to a few, a map to explore, data caches, a run clock, a short run of objectives including at least one hacking objective, and a **ripdoc screen with cyberware upgrades**.
 
-**Out of scope for now:** TBD (e.g. multiple characters, multiplayer). Meta progression is in scope, and so is mobile (touch) play (section 8b).
+**Out of scope for now:** TBD (e.g. multiple characters). Meta progression is in scope, and so are mobile (touch) play (section 8b) and 2-player online co-op (section 9b).
 
 ## 12. Technical constraints that shape design
 

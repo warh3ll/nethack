@@ -168,6 +168,21 @@ Agreed order and approach (each step leaves the game playable):
 5. - [x] At 3, 5 and 7 minutes an "Incoming enemy horde" alert, increasing in intensity: 25, 50 and 75 enemies in the player's vicinity. Decided: after the alert, every active spawn point near the player flashes and lets out its share, so the horde comes from readable places (enemies never just appear). In game: `HORDES` in `balance.ts` (times, counts, 5 s warning, range 450-1800 px, at least 4 spawn points); banner `ui/HordeAlert.ts`, spawning `Spawner.horde()`. Horde enemies get the run-clock scaling and still respect the enemy cap
 6. - [x] Moving away feels empty outside the player's current location. Decided: target density, keep about N enemies (N grows over time) within a radius of the player and top up from spawn points when below it, favouring the direction the player is moving. In game: `DENSITY` in `balance.ts` (radius 1100 px, target 8 at the start, 25 at 3:00, 45 at 7:00, at most 2 extra openings every 0.6 s, points ahead weigh up to 4x), `Spawner.topUp()`. Quiet zones still shrink the target. First playtest: running down a street kept about 19 enemies around the player on average against 14 without it
 
+### K. Online co-op (s9b)
+
+Two players, one hosting in their browser, the other joining by room code. In this order, each step leaves solo play unchanged and playable. Online is the main way to test (Henrik): Claude tests with two browser tabs on one machine (host + guest), and Henrik with two devices, through the GitHub Pages build or the dev server. Rough size: the biggest package so far, larger than H. Step 1 alone is a few sessions.
+
+1. - [ ] Players as a list: everything that measures from "the player" handles two. The flow field leads to the nearest player, spawn ranges, top-up density, hordes and the far-enemy cleanup work per player, each skill belongs to a player, enemy targeting picks the nearest player, the compass works per player. Solo plays exactly as before. A dev-only local second player (URL flag, not a feature) is used for testing this step
+2. - [ ] Input split: keyboard, touch and network all feed the same move/dash/interact/type commands, so the host can drive the guest's character from network input
+3. - [ ] State over the network: stable IDs for pooled enemies, bullets and pickups; compact state updates from the host about 15-20 times a second; a guest mode that draws the host's world without running AI or spawning itself, moves its own character instantly (corrected by the host), and plays effects (damage numbers, explosions, flashes) from events
+4. - [ ] Connection and lobby: PeerJS with its free public server. Main menu gets Co-op → Host (room code + join link) / Join (enter code). Both players shown, ready up, host starts the run with the host's seed. Each player brings their own save and cyberware. First version playable online from here
+5. - [ ] No pause in co-op: level-up indicator in the HUD, Tab (or tap the indicator) opens the picker while the world keeps running, several level-ups can wait; hack typing doesn't slow the world; the cache choice doesn't pause; no pause screen, quitting from a menu that doesn't stop the run
+6. - [ ] Downed and revive: at 0 HP a player goes down; a 30 px revive ring, 5 s standing in it raises them (placeholder: back with 30% HP, no bleed-out, enemies ignore a downed player; numbers in `balance.ts`). Run lost when both are down. Extraction needs every standing player in the ring
+7. - [ ] Rewards: own kills give 100% XP, the teammate's 50%, at any distance; credit chips, cache rolls and blueprints go to both players in full (each gets their own cache roll and choice); each player banks into their own save at run end
+8. - [ ] Bigger swarm when together: multiplier on spawn rate, top-up density, horde size and the enemy cap for the second player (placeholder x1.5 in `balance.ts`)
+9. - [ ] Disconnects: guest leaves → host plays on solo; host leaves → the run ends for the guest (credit rule TBD in s9b)
+10. - [ ] Playtest across two real networks and on a phone as guest (Henrik). If some networks can't connect, add a relay server (needs an account somewhere)
+
 ### X. Polish and release
 
 - [x] Results screen run stats: damage per skill (number and %), HP healed per source, distance travelled
