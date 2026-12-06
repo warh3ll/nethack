@@ -4,6 +4,7 @@ import { lit } from '../systems/Lighting';
 import type { PlayerStats } from '../systems/Progression';
 import type { Bullet } from './Bullet';
 import type { Enemy } from './Enemy';
+import type { SkillOwner } from './Player';
 
 /** Look and feel of the drone (cosmetic, not balance). */
 const FX = {
@@ -48,7 +49,7 @@ export class CombatDrone {
 
   constructor(
     readonly skillId: string,
-    private owner: Phaser.GameObjects.Components.Transform,
+    private owner: SkillOwner,
     private enemies: Phaser.Physics.Arcade.Group,
     private bullets: Phaser.Physics.Arcade.Group,
     private playerStats: PlayerStats,
@@ -98,7 +99,7 @@ export class CombatDrone {
     while (time >= this.nextFireAt && this.ammo > 0 && fired < FX.maxPerFrame) {
       const b = this.bullets.get() as Bullet | null;
       if (!b) break; // pool exhausted
-      b.fire(this.x, this.y, angle, s.projectileSpeed, damage, 0, range, `bullet-${this.skillId}`, this.skillId);
+      b.fire(this.x, this.y, angle, s.projectileSpeed, damage, 0, range, `bullet-${this.skillId}`, this.skillId, this.owner.index);
       this.nextFireAt += s.cooldownMs;
       this.ammo--;
       fired++;

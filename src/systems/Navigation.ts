@@ -12,13 +12,15 @@ const NEIGHBOURS = [
 ] as const;
 
 /**
- * Walking distance from one tile to every other tile, through the streets. Pure data, no Phaser.
- * Enemies read it to find the next tile on the shortest way to the target.
+ * Walking distance from the nearest of one or more target tiles to every other tile, through the streets. Pure data, no Phaser.
+ * Enemies read it to find the next tile on the shortest way to the closest target.
  */
 export class FlowField {
   readonly dist: Int32Array;
-  /** The tile the distances are measured from, or -1 before the first build. */
+  /** The tile the distances are measured from (the first one, with several), or -1 before the first build. */
   target = -1;
+  /** Every tile the distances are measured from, as a key ("12,40"), to notice when they change. */
+  private targetsKey = '';
 
   private readonly nav: Navigation;
 
@@ -27,15 +29,19 @@ export class FlowField {
     this.dist = new Int32Array(nav.size * nav.size);
   }
 
-  /** Dijkstra from the target tile over every walkable tile. About a millisecond for the whole map. */
-  build(target: number) {
+  /** Dijkstra from the target tile(s) over every walkable tile. About a millisecond for the whole map. */
+  build(target: number | number[]) {
+    const targets = typeof target === 'number' ? [target] : target;
     const { size, blocked } = this.nav;
     const dist = this.dist;
     dist.fill(UNREACHED);
-    this.target = target;
-    dist[target] = 0;
+    this.target = targets[0] ?? -1;
+    this.targetsKey = targets.join(',');
     const heap = new MinHeap();
-    heap.push(0, target);
+    for (const t of targets) {
+      dist[t] = 0;
+      heap.push(0, t);
+    }
     while (heap.length > 0) {
       const [d, i] = heap.pop();
       if (d > dist[i]) continue;
@@ -84,10 +90,15 @@ export class FlowField {
   reaches(tile: number) {
     return this.dist[tile] !== UNREACHED;
   }
+
+  /** True if the field was last built from exactly these tiles. */
+  builtFrom(targets: number[]) {
+    return this.targetsKey === targets.join(',');
+  }
 }
 
 /**
- * The city as seen by walking enemies: which tiles are blocked, one shared flow field towards the player,
+ * The city as seen by walking enemies: which tiles are blocked, one shared flow field towards the nearest player,
  * and cached ones towards fixed points (a guard's post). Also answers "is there a clear line between these two points".
  */
 export class Navigation {
@@ -124,10 +135,10 @@ export class Navigation {
     return { x: (x + 0.5) * CITY.tileSize - this.half, y: (y + 0.5) * CITY.tileSize - this.half };
   }
 
-  /** Rebuilds the player's flow field when the player has moved onto another tile. */
-  trackPlayer(x: number, y: number) {
-    const tile = this.tileAt(x, y);
-    if (tile !== this.player.target) this.player.build(tile);
+  /** Rebuilds the flow field towards the players when any of them has moved onto another tile. It leads to the nearest one. */
+  trackPlayers(players: Point[]) {
+    const tiles = players.map((p) => this.tileAt(p.x, p.y));
+    if (tiles.length > 0 && !this.player.builtFrom(tiles)) this.player.build(tiles);
   }
 
   get toPlayer() {

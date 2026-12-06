@@ -4,7 +4,8 @@ import { CREDITS } from '../data/balance';
 /** Pooled credit chip dropped by a dead enemy. Never destroyed: drop() reuses it, collect() returns it to the pool. */
 export class CreditChip extends Phaser.GameObjects.Image {
   value = 0;
-  private magnetized = false;
+  /** The player it is flying to once magnetized, or null. */
+  private target: { x: number; y: number } | null = null;
 
   constructor(scene: Phaser.Scene, x: number, y: number) {
     super(scene, x, y, 'credit-chip');
@@ -14,26 +15,38 @@ export class CreditChip extends Phaser.GameObjects.Image {
 
   drop(x: number, y: number, value: number) {
     this.value = value;
-    this.magnetized = false;
+    this.target = null;
     this.setPosition(x, y).setActive(true).setVisible(true);
   }
 
   /**
-   * Pulls toward the player once inside the magnet radius (it stays locked on after that, so a
+   * Pulls toward the first player whose magnet radius it is inside (it stays locked on to them after that, so a
    * fast-moving player can't outrun a chip that's already flying). Returns the value if collected.
    */
-  update(playerX: number, playerY: number, dtSeconds: number, magnetRadius: number): number {
-    const d = Phaser.Math.Distance.Between(this.x, this.y, playerX, playerY);
+  update(players: readonly { x: number; y: number; stats: { magnetRadius: number } }[], dtSeconds: number): number {
+    if (!this.target) {
+      for (const p of players) {
+        const d = Phaser.Math.Distance.Between(this.x, this.y, p.x, p.y);
+        if (d <= CREDITS.collectRadius) {
+          this.collect();
+          return this.value;
+        }
+        if (d <= p.stats.magnetRadius) {
+          this.target = p;
+          break;
+        }
+      }
+      if (!this.target) return 0;
+    }
+    const { x, y } = this.target;
+    const d = Phaser.Math.Distance.Between(this.x, this.y, x, y);
     if (d <= CREDITS.collectRadius) {
       this.collect();
       return this.value;
     }
-    if (d <= magnetRadius) this.magnetized = true;
-    if (this.magnetized) {
-      const step = Math.min(d, CREDITS.magnetSpeed * dtSeconds);
-      this.x += ((playerX - this.x) / d) * step;
-      this.y += ((playerY - this.y) / d) * step;
-    }
+    const step = Math.min(d, CREDITS.magnetSpeed * dtSeconds);
+    this.x += ((x - this.x) / d) * step;
+    this.y += ((y - this.y) / d) * step;
     return 0;
   }
 

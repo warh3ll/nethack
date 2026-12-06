@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 import { getSynapticStats } from '../data/skills';
 import type { PlayerStats } from '../systems/Progression';
 import { ENEMY_KILLED, type Enemy } from './Enemy';
+import type { SkillOwner } from './Player';
 
 const COLOR = 0x4d7cff;
 
@@ -24,7 +25,7 @@ export class SynapticOverload {
 
   constructor(
     readonly skillId: string,
-    private owner: Phaser.GameObjects.Components.Transform,
+    private owner: SkillOwner,
     private enemies: Phaser.Physics.Arcade.Group,
     private playerStats: PlayerStats,
     private scene: Phaser.Scene,
@@ -82,11 +83,11 @@ export class SynapticOverload {
   /** The target dies outright, then everything near where it stood takes damage. */
   private explode(target: Enemy, damage: number, radius: number) {
     const { x, y } = target;
-    if (target.takeDamage(target.hp, false, this.skillId, false)) this.onKill(target);
+    if (target.takeDamage(target.hp, false, this.skillId, false, this.owner.index)) this.onKill(target);
     for (const obj of this.enemies.getChildren()) {
       const e = obj as Enemy;
       if (!e.active || Phaser.Math.Distance.Between(x, y, e.x, e.y) > radius) continue;
-      if (e.takeDamage(damage, true, this.skillId)) this.onKill(e);
+      if (e.takeDamage(damage, true, this.skillId, true, this.owner.index)) this.onKill(e);
     }
     this.playBoom(x, y, radius);
   }

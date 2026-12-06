@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 import { getEmpStats } from '../data/skills';
 import type { PlayerStats } from '../systems/Progression';
 import type { Enemy } from './Enemy';
+import type { SkillOwner } from './Player';
 
 const COLOR = 0x2ef2ff;
 
@@ -20,7 +21,7 @@ export class EmpShock {
 
   constructor(
     readonly skillId: string,
-    private owner: Phaser.GameObjects.Components.Transform,
+    private owner: SkillOwner,
     private enemies: Phaser.Physics.Arcade.Group,
     private playerStats: PlayerStats,
     private scene: Phaser.Scene,
@@ -45,7 +46,7 @@ export class EmpShock {
     const damage = s.damage * this.playerStats.damageMult;
     for (const e of hit) {
       e.stun(time, s.stunMs);
-      if (e.takeDamage(damage, true, this.skillId)) this.onKill(e);
+      if (e.takeDamage(damage, true, this.skillId, true, this.owner.index)) this.onKill(e);
     }
     this.playRing(s.radius);
   }

@@ -7,7 +7,10 @@ import type { FlowField, Navigation } from '../systems/Navigation';
 /** Scene event fired when an enemy dies, with the enemy as argument. */
 export const ENEMY_KILLED = 'enemy-killed';
 
-/** Scene event fired when a skill damages an enemy: (enemy, amount, skillId, dealt, showNumber). `dealt` excludes overkill. */
+/**
+ * Scene event fired when a skill damages an enemy: (enemy, amount, skillId, dealt, showNumber, playerIndex).
+ * `dealt` excludes overkill; `playerIndex` is the player whose skill it was.
+ */
 export const ENEMY_DAMAGED = 'enemy-damaged';
 
 const HIJACK_TINT = 0xff5a7a;
@@ -19,6 +22,8 @@ export const SHOT_RADIUS = 3;
 export interface Infection {
   /** Game time when the infection runs out. Every new victim gets a fresh one. */
   expiresAt: number;
+  /** The Virus that made it (each player's Virus ticks and spreads only its own infections). */
+  source: object;
 }
 
 /** Pooled enemy. Never destroyed during a run: spawn() reuses it, kill() returns it to the pool. */
@@ -115,16 +120,19 @@ export class Enemy extends Phaser.Physics.Arcade.Sprite {
     if (this.anims.currentAnim?.key !== key) this.play(key, true);
   }
 
-  /** Multiplier on walking speed this frame (Proximity Sensors slows enemies near the player). */
+  /** Multiplier on walking speed this frame (Proximity Sensors slows enemies near a player). */
   private speedMult = 1;
 
   /**
    * Per-frame behaviour: swarm enemies come for the player through the streets, guards follow their aggro rules.
-   * `slow`: enemies within `radius` of the player walk `pct` percent slower.
+   * `player` is the player this enemy goes for (the nearest one); the flow field leads to the nearest player too.
+   * `speedMult` slows it down this frame (Proximity Sensors; 1 = full speed).
    */
-  act(playerX: number, playerY: number, time: number, nav: Navigation, decoy: { x: number; y: number } | null = null, slow: { pct: number; radius: number } | null = null) {
+  act(player: { x: number; y: number }, time: number, nav: Navigation, decoy: { x: number; y: number } | null = null, speedMult = 1) {
     if (this.hijacked) return; // Rootkit steers it
-    this.speedMult = slow && Phaser.Math.Distance.Between(this.x, this.y, playerX, playerY) <= slow.radius ? Math.max(0, 1 - slow.pct / 100) : 1;
+    const playerX = player.x;
+    const playerY = player.y;
+    this.speedMult = speedMult;
     if (time < this.stunnedUntil) {
       if (!this.stunTinted) this.applyStunTint();
       return this.setVelocity(0, 0);
@@ -170,7 +178,9 @@ export class Enemy extends Phaser.Physics.Arcade.Sprite {
    * The first shot of a chase comes one full cooldown after it starts, so there's time to react.
    * Buildings stop bullets, so it only fires with a clear line; otherwise it stays ready and fires as soon as it has one.
    */
-  shotAngle(time: number, playerX: number, playerY: number, nav: Navigation, decoy: { x: number; y: number } | null = null): number | null {
+  shotAngle(time: number, player: { x: number; y: number }, nav: Navigation, decoy: { x: number; y: number } | null = null): number | null {
+    let playerX = player.x;
+    let playerY = player.y;
     const ranged = this.stats.ranged;
     if (!ranged || this.hijacked) return null;
     // Swarm enemies shoot at the Rootkit decoy instead of the player while it lives.
@@ -266,10 +276,13 @@ export class Enemy extends Phaser.Physics.Arcade.Sprite {
     this.setVelocity(Math.cos(a) * speed, Math.sin(a) * speed);
   }
 
-  /** Returns true if this hit killed the enemy. `flash: false` is for damage over time. */
-  takeDamage(amount: number, flash = true, skillId?: string, showNumber = true): boolean {
+  /**
+   * Returns true if this hit killed the enemy. `flash: false` is for damage over time.
+   * `by` is the index of the player whose skill dealt it (for that player's run stats).
+   */
+  takeDamage(amount: number, flash = true, skillId?: string, showNumber = true, by = 0): boolean {
     // Attributed damage is counted in the run stats and gets a floating number (not for outright kills: showNumber = false).
-    if (skillId) this.scene.events.emit(ENEMY_DAMAGED, this, amount, skillId, Math.min(amount, Math.max(0, this.hp)), showNumber);
+    if (skillId) this.scene.events.emit(ENEMY_DAMAGED, this, amount, skillId, Math.min(amount, Math.max(0, this.hp)), showNumber, by);
     this.hp -= amount;
     this.provoke();
     if (this.hp <= 0) {

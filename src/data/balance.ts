@@ -84,6 +84,18 @@ export const MINIMAP = {
   cacheColor: 0x2ef2ff,
   extractionColor: 0x5fe08a,
   playerColor: 0xffffff,
+  /** The teammate's arrow in a co-op run. */
+  teammateColor: 0xff7ad9,
+}
+
+/** Online co-op (GAME_DESIGN section 9b). Only used when a run has more than one player. */
+export const COOP = {
+  /** Share of a kill's XP that the teammate of the killer gets (the killer gets all of it), at any distance. */
+  teammateXpShare: 0.5,
+  /** Tint that tells the second player's character apart (placeholder until there is art for it). */
+  teammateTint: 0xff9ae6,
+  /** Compass needle pointing at the teammate while they are off screen. */
+  teammateNeedleColor: 0xff7ad9,
 }
 
 /** The map is a square centred on (0, 0). Straight edge to edge takes size / PLAYER.moveSpeed seconds (51 s); streets add about 30%. */

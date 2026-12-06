@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 import { getVirusStats } from '../data/skills';
 import type { PlayerStats } from '../systems/Progression';
 import { ENEMY_KILLED, type Enemy } from './Enemy';
+import type { SkillOwner } from './Player';
 
 const INFECTED_COLOR = 0x5fe08a;
 
@@ -19,6 +20,7 @@ const JUMP_FX = {
  * Hacking weapon: infects an enemy in range, which then takes damage over time.
  * When an infected enemy dies (from anything), the infection jumps to nearby enemies.
  * Every infection runs on the current level and damage bonus, so an upgrade reaches running chains at once.
+ * In co-op each player's Virus ticks and spreads only its own infections, and never takes over the other's.
  * Stats come from data/skills.ts.
  */
 export class Virus {
@@ -34,7 +36,7 @@ export class Virus {
 
   constructor(
     readonly skillId: string,
-    private owner: Phaser.GameObjects.Components.Transform,
+    private owner: SkillOwner,
     private enemies: Phaser.Physics.Arcade.Group,
     private playerStats: PlayerStats,
     scene: Phaser.Scene,
@@ -76,9 +78,9 @@ export class Virus {
       const tickDamage = (s.dps * this.playerStats.damageMult * s.tickMs) / 1000;
       for (const obj of this.enemies.getChildren()) {
         const e = obj as Enemy;
-        if (!e.active || !e.infection) continue;
+        if (!e.active || e.infection?.source !== this) continue;
         // Killing here fires ENEMY_KILLED, which spreads the infection.
-        if (e.takeDamage(tickDamage, false, this.skillId)) this.onKill(e);
+        if (e.takeDamage(tickDamage, false, this.skillId, true, this.owner.index)) this.onKill(e);
       }
     }
 
@@ -86,11 +88,11 @@ export class Virus {
   }
 
   private infect(e: Enemy) {
-    e.infection = { expiresAt: this.now + this.stats.maxDurationMs };
+    e.infection = { expiresAt: this.now + this.stats.maxDurationMs, source: this };
   }
 
   private spreadFrom(dead: Enemy) {
-    if (!dead.infection) return;
+    if (dead.infection?.source !== this) return;
     const s = this.stats;
     for (let i = 0; i < s.spreadCount; i++) {
       const next = this.nearestUninfected(dead.x, dead.y, s.spreadRange, dead);
@@ -176,7 +178,7 @@ export class Virus {
     this.fx.clear().lineStyle(2, INFECTED_COLOR, 0.9);
     for (const obj of this.enemies.getChildren()) {
       const e = obj as Enemy;
-      if (e.active && e.infection) this.fx.strokeCircle(e.x, e.y, e.stats.radius + 4);
+      if (e.active && e.infection?.source === this) this.fx.strokeCircle(e.x, e.y, e.stats.radius + 4);
     }
   }
 }

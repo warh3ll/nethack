@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 import { getRootkitStats } from '../data/skills';
 import type { PlayerStats } from '../systems/Progression';
 import { ENEMY_KILLED, type Enemy } from './Enemy';
+import type { SkillOwner } from './Player';
 
 const COLOR = 0xff5a7a;
 const SMOKE_COLOR = 0x3a3446;
@@ -43,7 +44,7 @@ export class Rootkit {
 
   constructor(
     readonly skillId: string,
-    private owner: Phaser.GameObjects.Components.Transform,
+    private owner: SkillOwner,
     private enemies: Phaser.Physics.Arcade.Group,
     private playerStats: PlayerStats,
     private scene: Phaser.Scene,
@@ -145,7 +146,7 @@ export class Rootkit {
       if (!o.active || o.hijacked) continue;
       const reach = e.stats.radius + o.stats.radius + 4;
       if (Phaser.Math.Distance.Between(e.x, e.y, o.x, o.y) > reach) continue;
-      if (o.takeDamage(damage, true, this.skillId)) this.onKill(o);
+      if (o.takeDamage(damage, true, this.skillId, true, this.owner.index)) this.onKill(o);
     }
   }
 
@@ -165,7 +166,7 @@ export class Rootkit {
     const e = h.enemy;
     const { x, y } = e;
     this.release(h);
-    if (e.takeDamage(e.hp, false, this.skillId, false)) this.onKill(e);
+    if (e.takeDamage(e.hp, false, this.skillId, false, this.owner.index)) this.onKill(e);
     this.blast(x, y, damage, radius);
   }
 
@@ -174,7 +175,7 @@ export class Rootkit {
     for (const obj of this.enemies.getChildren()) {
       const o = obj as Enemy;
       if (!o.active || o.hijacked || Phaser.Math.Distance.Between(x, y, o.x, o.y) > radius) continue;
-      if (o.takeDamage(damage, true, this.skillId)) this.onKill(o);
+      if (o.takeDamage(damage, true, this.skillId, true, this.owner.index)) this.onKill(o);
     }
     this.playBoom(x, y, radius);
   }

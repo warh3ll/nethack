@@ -2,9 +2,10 @@ import Phaser from 'phaser';
 import { DASH, PLAYER } from '../data/balance';
 import { FRAME, dirFromAngle, playerAnimKey, type Dir8, type PlayerState } from '../data/playerAnims';
 import { lit } from '../systems/Lighting';
+import type { PlayerInput } from '../systems/PlayerInput';
 import type { PlayerStats } from '../systems/Progression';
 
-/** Scene event fired when the player actually gains HP: (amount, sourceId). */
+/** Scene event fired when a player actually gains HP: (amount, sourceId, playerIndex). */
 export const PLAYER_HEALED = 'player-healed';
 /** Source id for the base regeneration every run has (not from a skill). */
 export const BASE_REGEN = 'baseRegen';
@@ -12,9 +13,17 @@ export const BASE_REGEN = 'baseRegen';
 /** What a hit did: took HP, was absorbed by the shield, or never landed at all (null). */
 export type HitResult = 'damaged' | 'blocked' | null;
 
+/** Whoever a skill belongs to: its position, which player it is (for kills, XP and run stats), and the shooting pose. */
+export interface SkillOwner {
+  readonly x: number;
+  readonly y: number;
+  readonly index: number;
+  noteShot?(angle: number): void;
+}
+
 export class Player extends Phaser.Physics.Arcade.Sprite {
   hp: number;
-  /** While true (a hack prompt wants typing), the WASD letters don't move the player; the arrow keys still do. */
+  /** True while a hack prompt wants typing: the WASD letters don't move this player then (see KeyboardInput); the arrow keys still do. */
   typingLock = false;
   /** Hits the shield can absorb right now (Defensive Matrix). */
   shieldCharges = 0;
@@ -35,10 +44,12 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
   private dashVel = new Phaser.Math.Vector2();
   private trail: { x: number; y: number; age: number }[] = [];
   private trailGfx: Phaser.GameObjects.Graphics;
-  private keys: Record<'up' | 'down' | 'left' | 'right' | 'w' | 'a' | 's' | 'd' | 'space', Phaser.Input.Keyboard.Key>;
 
-  /** Live stats (base + passives), owned and re-summed by Progression. */
-  constructor(scene: Phaser.Scene, x: number, y: number, readonly stats: PlayerStats) {
+  /**
+   * `stats`: live stats (base + passives), owned and re-summed by Progression.
+   * `index`: which player this is in the run (0 = the host, or the only player).
+   */
+  constructor(scene: Phaser.Scene, x: number, y: number, readonly stats: PlayerStats, readonly index = 0) {
     super(scene, x, y, 'player-idle-down');
     this.hp = stats.maxHp;
     scene.add.existing(this);
@@ -52,7 +63,6 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     this.setDepth(10);
     this.trailGfx = scene.add.graphics().setDepth(9);
     this.on(Phaser.GameObjects.Events.DESTROY, () => this.trailGfx.destroy());
-    this.keys = scene.input.keyboard!.addKeys('up,down,left,right,w,a,s,d,space') as Player['keys'];
   }
 
   get maxHp() {
@@ -68,8 +78,8 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     return 1 - this.dashCooldownMs / DASH.cooldownMs;
   }
 
-  /** `stick` is the touch joystick (length 0..1); it's used when no movement key is held. */
-  update(stick?: Phaser.Math.Vector2, deltaMs = 0) {
+  /** `input` is this frame's movement and dash (none while dead or frozen). */
+  update(input?: PlayerInput, deltaMs = 0) {
     if (this.isDead) {
       this.setVelocity(0, 0);
       this.playDeath();
@@ -79,19 +89,8 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     this.updateShield(deltaMs);
     this.dashCooldownMs = Math.max(0, this.dashCooldownMs - deltaMs);
     this.dashSafeMs = Math.max(0, this.dashSafeMs - deltaMs);
-    const k = this.keys;
-    const letters = !this.typingLock;
-    const dir = new Phaser.Math.Vector2(
-      (k.right.isDown || (letters && k.d.isDown) ? 1 : 0) - (k.left.isDown || (letters && k.a.isDown) ? 1 : 0),
-      (k.down.isDown || (letters && k.s.isDown) ? 1 : 0) - (k.up.isDown || (letters && k.w.isDown) ? 1 : 0),
-    );
-    if (dir.lengthSq() > 0) {
-      // Normalize so diagonals aren't faster.
-      dir.normalize();
-    } else if (stick) {
-      dir.copy(stick).limit(1);
-    }
-    if (this.dashMs <= 0 && this.dashCooldownMs <= 0 && Phaser.Input.Keyboard.JustDown(k.space) && dir.lengthSq() > 0) {
+    const dir = input ? input.move.clone().limit(1) : new Phaser.Math.Vector2();
+    if (this.dashMs <= 0 && this.dashCooldownMs <= 0 && input?.dash && dir.lengthSq() > 0) {
       // Snap to one of the 8 directions (the stick can point anywhere).
       const a = Math.round(dir.angle() / (Math.PI / 4)) * (Math.PI / 4);
       this.dashVel.setToPolar(a, this.stats.dashDistance / (DASH.durationMs / 1000));
@@ -177,17 +176,17 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     let rest = gained;
     for (const [id, perSec] of Object.entries(this.stats.hpRegenBySkill)) {
       const share = (gained * perSec) / rate;
-      this.scene.events.emit(PLAYER_HEALED, share, id);
+      this.scene.events.emit(PLAYER_HEALED, share, id, this.index);
       rest -= share;
     }
-    this.scene.events.emit(PLAYER_HEALED, rest, BASE_REGEN);
+    this.scene.events.emit(PLAYER_HEALED, rest, BASE_REGEN, this.index);
   }
 
   /** Heals up to max HP and returns how much was actually gained. With `sourceId` the gain is reported for the run stats. */
   heal(amount: number, sourceId?: string): number {
     const gained = Math.max(0, Math.min(this.maxHp, this.hp + amount) - this.hp);
     this.hp += gained;
-    if (sourceId && gained > 0) this.scene.events.emit(PLAYER_HEALED, gained, sourceId);
+    if (sourceId && gained > 0) this.scene.events.emit(PLAYER_HEALED, gained, sourceId, this.index);
     return gained;
   }
 

@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 import { DENSITY, HORDES, SPAWN_POINTS, SPAWNING } from '../data/balance';
 import { CITY } from '../data/city';
 import type { Enemy } from '../entities/Enemy';
+import type { Point } from './City';
 import type { SpawnPoint } from './SpawnPoints';
 
 /** Below the objectives and the player, above the city's tile layers and the factories. */
@@ -69,6 +70,12 @@ export class Spawner {
     return best;
   }
 
+  /** True if the spawn point stands closer than its kind's minimum range to any player: nothing comes out next to a player. */
+  private tooClose(p: SpawnPoint, players: Point[]) {
+    const min = p.kind === 'factory' ? SPAWN_POINTS.factoryRange.min : SPAWN_POINTS.exitRange.min;
+    return players.some((q) => Math.hypot(p.x - q.x, p.y - q.y) < min);
+  }
+
   /** Sends a group out of `point` (flash first, as always) that hunts the player from the moment it appears. */
   summonHunters(now: number, point: SpawnPoint, types: string[]) {
     const flash = point.kind === 'factory' ? SPAWN_POINTS.factoryFlashMs : SPAWN_POINTS.exitFlashMs;
@@ -79,12 +86,13 @@ export class Spawner {
    * A horde (HORDES): every spawn point within `HORDES.range` of the player flashes for `flashMs`, then they let
    * `count` enemies out between them, split as evenly as possible. Topped up with the nearest points beyond
    * `range.min` when too few are in range. Returns how many spawn points take part.
+   * `players` are all the players in the run: no point within `range.min` of any of them takes part.
    */
-  horde(now: number, playerX: number, playerY: number, count: number, rollType: () => string, flashMs: number): number {
+  horde(now: number, playerX: number, playerY: number, count: number, rollType: () => string, flashMs: number, players: Point[] = []): number {
     const h = HORDES;
     const byDist = this.points
       .map((p) => ({ p, d: Math.hypot(p.x - playerX, p.y - playerY) }))
-      .filter((o) => o.d >= h.range.min)
+      .filter((o) => o.d >= h.range.min && players.every((q) => Math.hypot(o.p.x - q.x, o.p.y - q.y) >= h.range.min))
       .sort((a, b) => a.d - b.d);
     let chosen = byDist.filter((o) => o.d <= h.range.max);
     if (chosen.length < h.minPoints) chosen = byDist.slice(0, h.minPoints);
@@ -102,15 +110,16 @@ export class Spawner {
    * With fewer active points than `fullRateAt`, some requests are skipped, so sparse areas are quieter.
    * `rollType` is asked once per enemy, so every member of a factory's group rolls its own type.
    * `exitGroup` is how many a small exit lets out right now (grows with the run clock, see SPAWNING.exitGroup).
+   * Points are active by their distance to (playerX, playerY); `players` are all the players, none of whom may stand too close.
    */
-  request(now: number, playerX: number, playerY: number, rollType: () => string, exitGroup: { min: number; max: number }) {
+  request(now: number, playerX: number, playerY: number, rollType: () => string, exitGroup: { min: number; max: number }, players: Point[] = []) {
     const s = SPAWN_POINTS;
     const active: SpawnPoint[] = [];
     let weight = 0;
     for (const p of this.points) {
       const range = p.kind === 'factory' ? s.factoryRange : s.exitRange;
       const d = Math.hypot(p.x - playerX, p.y - playerY);
-      if (d < range.min || d > range.max || this.pending.some((q) => q.point === p)) continue;
+      if (d < range.min || d > range.max || this.pending.some((q) => q.point === p) || this.tooClose(p, players)) continue;
       active.push(p);
       weight += p.kind === 'factory' ? s.factoryWeight : 1;
     }
@@ -138,6 +147,7 @@ export class Spawner {
     nearby: number,
     rollType: () => string,
     exitGroup: { min: number; max: number },
+    players: Point[] = [],
   ) {
     const s = SPAWN_POINTS;
     const options: { p: SpawnPoint; w: number }[] = [];
@@ -147,7 +157,7 @@ export class Spawner {
       const dx = p.x - playerX;
       const dy = p.y - playerY;
       const d = Math.hypot(dx, dy);
-      if (d < range.min || d > range.max || this.pending.some((q) => q.point === p)) continue;
+      if (d < range.min || d > range.max || this.pending.some((q) => q.point === p) || this.tooClose(p, players)) continue;
       const kindWeight = p.kind === 'factory' ? s.factoryWeight : 1;
       base += kindWeight;
       const ahead = heading ? Math.max(0, (dx * heading.x + dy * heading.y) / d) : 0;

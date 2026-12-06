@@ -17,7 +17,7 @@ export class Discharge {
 
   constructor(
     scene: Phaser.Scene,
-    private player: { x: number; y: number },
+    private player: { x: number; y: number; index: number },
     private enemies: Phaser.Physics.Arcade.Group,
     private cfg: NonNullable<CyberEffects['discharge']>,
     /** Called for each enemy the zap kills (XP and the kill count). */
@@ -38,7 +38,7 @@ export class Discharge {
     for (const e of inRange) {
       this.arcs.push({ x: e.x, y: e.y, at: time });
       // Flat damage (not boosted by OverClock). Stun-immune enemies (stunMultiplier 0) only take the damage.
-      if (e.takeDamage(this.cfg.damage, true, SOURCE)) this.onKill(e);
+      if (e.takeDamage(this.cfg.damage, true, SOURCE, true, this.player.index)) this.onKill(e);
       else e.stun(time, this.cfg.stunMs);
     }
   }

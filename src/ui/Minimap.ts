@@ -31,6 +31,8 @@ export class Minimap {
     private extractionOpen: () => boolean,
     private city: City,
     private factories: () => FactoryMark[],
+    /** The other players in a co-op run, shown as a dot in their own colour. */
+    private teammates: () => Point[] = () => [],
   ) {
     this.layout = scene.add.graphics().setScrollFactor(0).setDepth(100).setAlpha(0);
     this.gfx = scene.add.graphics().setScrollFactor(0).setDepth(100).setAlpha(0);
@@ -77,6 +79,10 @@ export class Minimap {
     for (const c of this.caches()) dot(c, MINIMAP.cacheColor);
     for (const o of this.objectives()) dot(o, MINIMAP.objectiveColor);
     if (this.extractionOpen()) dot(this.extraction, MINIMAP.extractionColor);
+    for (const t of this.teammates()) {
+      const m = toMap(t);
+      g.fillStyle(MINIMAP.teammateColor).fillCircle(m.x, m.y, MINIMAP.dotRadius * 1.6);
+    }
 
     const v = (this.player.body as Phaser.Physics.Arcade.Body).velocity;
     if (v.lengthSq() > 1) this.heading = Math.atan2(v.y, v.x);

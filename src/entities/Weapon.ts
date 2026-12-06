@@ -3,6 +3,7 @@ import { getWeaponStats } from '../data/skills';
 import type { PlayerStats } from '../systems/Progression';
 import type { Bullet } from './Bullet';
 import type { Enemy } from './Enemy';
+import type { SkillOwner } from './Player';
 
 /** A weapon skill that auto-fires at the nearest enemy. Stats come from data/skills.ts. */
 export class Weapon {
@@ -11,7 +12,7 @@ export class Weapon {
 
   constructor(
     readonly skillId: string,
-    private owner: Phaser.GameObjects.Components.Transform & { noteShot?(angle: number): void },
+    private owner: SkillOwner,
     private enemies: Phaser.Physics.Arcade.Group,
     private bullets: Phaser.Physics.Arcade.Group,
     private playerStats: PlayerStats,
@@ -38,7 +39,7 @@ export class Weapon {
       const offset = (i - (s.projectiles - 1) / 2) * spread;
       const b = this.bullets.get() as Bullet | null;
       if (!b) return; // pool exhausted
-      b.fire(this.owner.x, this.owner.y, base + offset, s.projectileSpeed, s.damage * this.playerStats.damageMult, s.pierce, range, `bullet-${this.skillId}`, this.skillId);
+      b.fire(this.owner.x, this.owner.y, base + offset, s.projectileSpeed, s.damage * this.playerStats.damageMult, s.pierce, range, `bullet-${this.skillId}`, this.skillId, this.owner.index);
     }
   }
 

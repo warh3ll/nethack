@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { CREDITS, DENSITY, ENEMY_SCALING, HORDES, LEVELING, SPAWN_POINTS, SPAWNING, STARTING_SKILL, TOUCH_PROMPT } from '../data/balance';
+import { COOP, CREDITS, DENSITY, ENEMY_SCALING, HORDES, LEVELING, SPAWN_POINTS, SPAWNING, STARTING_SKILL, TOUCH_PROMPT } from '../data/balance';
 import { HACK } from '../data/objectives';
 import { SKILLS } from '../data/skills';
 import { playLevelUpFx } from '../effects/levelUpFx';
@@ -50,13 +50,18 @@ import { TouchPromptPanel } from '../ui/TouchPromptPanel';
 import { watchTouchMode } from '../ui/touchMode';
 import { CYBERWARE, CYBER_FX } from '../data/cyberware';
 import { Discharge } from '../systems/Discharge';
+import { KeyboardInput } from '../systems/PlayerInput';
+import { RunPlayer, type Skill } from '../systems/RunPlayer';
 import { canFullscreen, toggleFullscreen } from '../ui/fullscreen';
 
 /** Ignore taps this long after the game-over screen appears, so a thumb still steering doesn't skip it. */
 const RESTART_ARM_DELAY_MS = 800;
 
 export class GameScene extends Phaser.Scene {
-  private player!: Player;
+  /** Everyone in the run: one in solo, two in co-op (GAME_DESIGN section 9b). */
+  private players: RunPlayer[] = [];
+  /** The player this screen belongs to: the camera, HUD, objectives and level-up picker are theirs. */
+  private me!: RunPlayer;
   private dying = false;
   private enemies!: Phaser.Physics.Arcade.Group;
   private bullets!: Phaser.Physics.Arcade.Group;
@@ -67,12 +72,10 @@ export class GameScene extends Phaser.Scene {
   private spawner!: Spawner;
   private factories!: Factories;
   private shadows!: Shadows;
-  private progression!: Progression;
   /** Shown on the pause screen, so a map can be replayed with ?seed= in the URL. */
   private citySeed = 0;
   private caches: DataCache[] = [];
   private atms!: Atms;
-  private weapons: (Weapon | Virus | SynapticOverload | EmpShock | Rootkit | CombatDrone)[] = [];
   private hud!: Phaser.GameObjects.Text;
   private clockText!: Phaser.GameObjects.Text;
   private runStats!: RunStats;
@@ -94,7 +97,6 @@ export class GameScene extends Phaser.Scene {
   private pauseButton!: Phaser.GameObjects.Container;
 
   private elapsedMs = 0;
-  private nextSpawnAt = 0;
   /** Index of the next horde in HORDES.waves. */
   private nextHorde = 0;
   /** Game time of the next target-density check (DENSITY). */
@@ -103,19 +105,17 @@ export class GameScene extends Phaser.Scene {
   /** Scaled game clock (ms): runs slower than real time during hack typing. */
   private gameTime = 0;
   private appliedScale = 1;
-  private kills = 0;
   /** Credits picked up this run. */
   private credits = 0;
   private gameOver = false;
   private paused = false;
   private pauseOverlay?: Phaser.GameObjects.Container;
-  private matrixFx!: DefensiveMatrixFx;
   /** Cyberware blueprints found this run; banked with the credits when the run ends. */
   private blueprints: string[] = [];
-  /** Cyberware with behaviour (null when not installed). */
-  private discharge: Discharge | null = null;
+  /** Optic Nerve HUD needle (null when not installed). */
   private poiMarker: ObjectiveMarker | null = null;
-  private slowRing: Phaser.GameObjects.Graphics | null = null;
+  /** Co-op: needle to the teammate while they are off screen. */
+  private teammateMarker: ObjectiveMarker | null = null;
   /** True while the pause screen asks whether to give up the run. */
   private confirmingQuit = false;
   /** True from the level-up burst until the last pending upgrade is picked. The run is frozen meanwhile. */
@@ -126,14 +126,26 @@ export class GameScene extends Phaser.Scene {
     super('game');
   }
 
+  /** This screen's player character. */
+  private get player(): Player {
+    return this.me.player;
+  }
+
+  /** This screen's player's level, XP, skills and stats. */
+  private get progression(): Progression {
+    return this.me.progression;
+  }
+
+  private alivePlayers(): RunPlayer[] {
+    return this.players.filter((p) => p.alive);
+  }
+
   create() {
     this.elapsedMs = 0;
-    this.nextSpawnAt = 0;
     this.nextHorde = 0;
     this.nextDensityAt = 0;
     this.gameTime = 0;
     this.appliedScale = 0; // forces the first update to set the time scale
-    this.kills = 0;
     this.credits = 0;
     this.blueprints = [];
     this.gameOver = false;
@@ -141,7 +153,6 @@ export class GameScene extends Phaser.Scene {
     this.levelingUp = false;
     this.pendingLevelUps = 0;
     this.minimap = null;
-    this.progression = new Progression(STARTING_SKILL, account.installed);
 
     createParallax(this);
     this.citySeed = pickSeed();
@@ -179,41 +190,51 @@ export class GameScene extends Phaser.Scene {
     this.input.keyboard!.on('keydown-E', this.onOpenKey, this);
     this.events.once('shutdown', () => this.input.keyboard?.off('keydown-E', this.onOpenKey, this));
 
-    const stats = this.progression.stats;
-    this.player = new Player(this, city.start.x, city.start.y, stats);
-    this.shadows = new Shadows(this, this.player, this.enemies);
+    // Dev builds only: ?p2 in the URL adds a local second player (IJKL to move, U to dash) to test co-op rules with.
+    const devSecondPlayer = import.meta.env.DEV && new URLSearchParams(window.location.search).has('p2');
+    this.players = [this.createRunPlayer(0, city.start.x, city.start.y, 'main')];
+    if (devSecondPlayer) this.players.push(this.createRunPlayer(1, city.start.x + 60, city.start.y, 'dev2'));
+    this.me = this.players[0];
+    this.shadows = new Shadows(this, this.players.map((p) => p.player), this.enemies);
     this.cameras.main.startFollow(this.player, true, 0.12, 0.12);
     this.cameras.main.setFollowOffset(0, 0);
     // Draw sprites on whole pixels so a moving pixel-art sprite does not shimmer or blur between pixel positions.
     this.cameras.main.roundPixels = true;
 
-    this.weapons = [this.createWeapon(STARTING_SKILL)];
-
     this.physics.add.overlap(this.bullets, this.enemies, (a, b) => {
       const bullet = (a instanceof Bullet ? a : b) as Bullet;
       const enemy = (a instanceof Enemy ? a : b) as Enemy;
       if (!bullet.active || !enemy.active || enemy.hijacked) return; // hijacked enemies are allies
-      if (bullet.tryHit(enemy) && enemy.takeDamage(bullet.damage, true, bullet.skillId)) {
-        this.kills++;
-        this.gainXp(enemy.stats.xp);
+      if (bullet.tryHit(enemy) && enemy.takeDamage(bullet.damage, true, bullet.skillId, true, bullet.owner)) {
+        this.onKill(this.players[bullet.owner] ?? this.me, enemy);
       }
     });
 
-    this.physics.add.overlap(this.player, this.enemies, (_p, e) => {
-      const enemy = e as Enemy;
-      if (enemy.contactDamage <= 0 || enemy.hijacked) return; // outposts and hijacked enemies don't hurt on touch
-      const hit = this.player.takeDamage(enemy.contactDamage, this.gameTime);
-      if (!hit) return;
-      if (hit === 'damaged') this.onPlayerHurt();
-      // Defensive Matrix: the enemy whose touch landed takes damage back, blocked or not.
-      const back = this.progression.stats.retaliationDamage;
-      if (back <= 0) return;
-      this.matrixFx.spike(enemy);
-      if (enemy.takeDamage(back, true, 'defensiveMatrix')) {
-        this.kills++;
-        this.gainXp(enemy.stats.xp);
-      }
-    });
+    for (const rp of this.players) {
+      this.physics.add.overlap(rp.player, this.enemies, (_p, e) => {
+        const enemy = e as Enemy;
+        if (enemy.contactDamage <= 0 || enemy.hijacked) return; // outposts and hijacked enemies don't hurt on touch
+        const hit = rp.player.takeDamage(enemy.contactDamage, this.gameTime);
+        if (!hit) return;
+        if (hit === 'damaged' && rp === this.me) this.onPlayerHurt();
+        // Defensive Matrix: the enemy whose touch landed takes damage back, blocked or not.
+        const back = rp.stats.retaliationDamage;
+        if (back <= 0) return;
+        rp.matrixFx.spike(enemy);
+        if (enemy.takeDamage(back, true, 'defensiveMatrix', true, rp.index)) this.onKill(rp, enemy);
+      });
+
+      this.physics.add.overlap(rp.player, this.enemyBullets, (_p, b) => {
+        const bullet = b as EnemyBullet;
+        if (!bullet.active) return;
+        // Carbon Fiber Second Skin: a hit that would land may instead fly back at the shooter, doing no damage.
+        const turned = rp.player.canBeHit(this.gameTime) && Math.random() < rp.stats.ricochetChance;
+        if (turned) this.ricochet(bullet, rp); // reads the bullet's velocity, so before kill() stops it
+        bullet.kill();
+        if (turned) return;
+        if (rp.player.takeDamage(bullet.damage, this.gameTime) === 'damaged' && rp === this.me) this.onPlayerHurt();
+      });
+    }
 
     // Enemy bullets hurt a hijacked (Rootkit) enemy too. Its death makes it explode, see Rootkit.
     this.physics.add.overlap(this.enemyBullets, this.enemies, (a, b) => {
@@ -224,23 +245,12 @@ export class GameScene extends Phaser.Scene {
       enemy.takeDamage(bullet.damage);
     });
 
-    this.physics.add.overlap(this.player, this.enemyBullets, (_p, b) => {
-      const bullet = b as EnemyBullet;
-      if (!bullet.active) return;
-      // Carbon Fiber Second Skin: a hit that would land may instead fly back at the shooter, doing no damage.
-      const turned = this.player.canBeHit(this.gameTime) && Math.random() < this.progression.stats.ricochetChance;
-      if (turned) this.ricochet(bullet); // reads the bullet's velocity, so before kill() stops it
-      bullet.kill();
-      if (turned) return;
-      if (this.player.takeDamage(bullet.damage, this.gameTime) === 'damaged') this.onPlayerHurt();
-    });
-
     // Keep the swarm from collapsing into a single blob. Factory cores stand on the sidewalk, so the swarm walks through them.
     this.physics.add.collider(this.enemies, this.enemies, undefined, (a, b) => !(a as Enemy).stats.passable && !(b as Enemy).stats.passable);
     // Buildings are solid for everyone who walks: after every physics step, anything overlapping one is pushed out.
     // They stop bullets too, the player's and the enemies' alike.
     const solidBuildings = () => {
-      this.nav.pushOut(this.player.body as Phaser.Physics.Arcade.Body);
+      for (const rp of this.players) this.nav.pushOut(rp.player.body as Phaser.Physics.Arcade.Body);
       for (const e of this.enemies.getChildren() as Enemy[]) if (e.active && !e.stats.stationary) this.nav.pushOut(e.body as Phaser.Physics.Arcade.Body);
       for (const b of this.bullets.getChildren() as Bullet[]) if (b.active && this.nav.solidAt(b.x, b.y)) b.kill();
       for (const b of this.enemyBullets.getChildren() as EnemyBullet[]) if (b.active && this.nav.solidAt(b.x, b.y)) b.kill();
@@ -252,8 +262,7 @@ export class GameScene extends Phaser.Scene {
 
     this.enemyBars = this.add.graphics().setDepth(6);
     new DamageNumbers(this);
-    this.matrixFx = new DefensiveMatrixFx(this, this.player);
-    this.runStats = new RunStats(this);
+    this.runStats = new RunStats(this, this.me.index);
     this.hpBar = this.add.graphics().setScrollFactor(0).setDepth(100);
     this.hpText = this.add
       .text(16 + 220 + 8, 12, '', { fontFamily: 'monospace', fontSize: '14px', color: '#c8f7ff', stroke: '#05060a', strokeThickness: 3 })
@@ -293,6 +302,7 @@ export class GameScene extends Phaser.Scene {
           () => this.objectives.isComplete,
           city,
           () => this.factories.buildings,
+          () => this.players.filter((p) => p !== this.me).map((p) => p.player),
         );
       },
       city,
@@ -347,6 +357,18 @@ export class GameScene extends Phaser.Scene {
     createCityProps(this, city, [...objectivePoints(objectiveDefs), ...this.caches, ...spawnPoints, ...this.atms.positions, ...this.objectives.poles.map((p) => p.pole), city.start, city.exit]);
     this.objectivePanel = new ObjectivePanel(this, this.objectives);
     this.objectiveMarker = new ObjectiveMarker(this, () => this.objectives.target, this.player);
+    this.teammateMarker =
+      this.players.length > 1
+        ? new ObjectiveMarker(
+            this,
+            () => {
+              const mate = this.players.find((p) => p !== this.me);
+              return mate ? { x: mate.player.x, y: mate.player.y, tag: `P${mate.index + 1}` } : null;
+            },
+            this.player,
+            COOP.teammateNeedleColor,
+          )
+        : null;
     this.createCyberware();
 
     this.paused = false;
@@ -390,11 +412,16 @@ export class GameScene extends Phaser.Scene {
 
     this.elapsedMs += gameDelta;
     this.touch.update();
-    this.player.update(this.joystick.vector, gameDelta);
+    for (const rp of this.players) {
+      // Only this screen's player gets the touch stick, and only they can be typing a hack prompt.
+      const local = rp === this.me;
+      rp.player.update(rp.input.read(local && rp.player.typingLock, local ? this.joystick.vector : undefined), gameDelta);
+      if (!rp.alive) continue;
+      for (const w of rp.weapons) w.update(this.gameTime);
+      rp.discharge?.update(this.gameTime);
+      rp.slowRing?.setPosition(rp.player.x, rp.player.y);
+    }
     this.runStats.trackPosition(this.player.x, this.player.y);
-    for (const w of this.weapons) w.update(this.gameTime);
-    this.discharge?.update(this.gameTime);
-    this.slowRing?.setPosition(this.player.x, this.player.y);
     this.objectives.update(delta);
     this.promptPanel.update(this.objectives.touchPrompt);
     this.shiftCamera(delta);
@@ -407,18 +434,37 @@ export class GameScene extends Phaser.Scene {
     this.hordeAlert.update(this.gameTime);
     this.factories.update();
     this.shadows.update();
-    this.nav.trackPlayer(this.player.x, this.player.y);
+    this.updateEnemies();
+    this.drawEnemyBars();
+    this.updateChips(gameDelta / 1000);
+    this.updateCachePrompts();
+    this.minimap?.update();
 
-    // Rootkit taunt: the hijacked enemy nearest the player draws the swarm's attention for as long as it lives.
+    this.drawHud();
+    if (this.player.isDead && !this.gameOver) this.onPlayerDeath();
+  }
+
+  /**
+   * Every enemy goes for the nearest living player: the flow field leads to the nearest one, and each enemy walks and
+   * shoots at whichever is closest to it. Swarm enemies far from every player go back to the pool.
+   */
+  private updateEnemies() {
+    const alive = this.alivePlayers();
+    if (alive.length === 0) return;
+    this.nav.trackPlayers(alive.map((p) => p.player));
+
+    // Rootkit taunt: the hijacked enemy nearest a player draws the swarm's attention for as long as it lives.
     let decoy: Enemy | null = null;
     let decoyD = Infinity;
     for (const obj of this.enemies.getChildren()) {
       const o = obj as Enemy;
       if (!o.active || !o.hijacked) continue;
-      const d = (o.x - this.player.x) ** 2 + (o.y - this.player.y) ** 2;
-      if (d < decoyD) {
-        decoyD = d;
-        decoy = o;
+      for (const p of alive) {
+        const d = (o.x - p.player.x) ** 2 + (o.y - p.player.y) ** 2;
+        if (d < decoyD) {
+          decoyD = d;
+          decoy = o;
+        }
       }
     }
     if (decoy) this.nav.trackDecoy(decoy.x, decoy.y);
@@ -427,30 +473,41 @@ export class GameScene extends Phaser.Scene {
     for (const obj of this.enemies.getChildren()) {
       const e = obj as Enemy;
       if (!e.active) continue;
-      // Swarm stragglers far behind go back to the pool. Guards, outposts and hijacked allies stay.
-      const far = (e.x - this.player.x) ** 2 + (e.y - this.player.y) ** 2 > recycle;
-      if (far && !e.guarding && !e.stats.stationary && !e.hijacked) {
+      let target = alive[0];
+      let targetD = Infinity;
+      for (const p of alive) {
+        const d = (e.x - p.player.x) ** 2 + (e.y - p.player.y) ** 2;
+        if (d < targetD) {
+          targetD = d;
+          target = p;
+        }
+      }
+      // Swarm stragglers far behind everyone go back to the pool. Guards, outposts and hijacked allies stay.
+      if (targetD > recycle && !e.guarding && !e.stats.stationary && !e.hijacked) {
         e.despawn();
         continue;
       }
-      e.act(this.player.x, this.player.y, this.gameTime, this.nav, decoy, this.progression.stats.enemySlow);
-      let angle = e.shotAngle(this.gameTime, this.player.x, this.player.y, this.nav, decoy);
+      e.act(target.player, this.gameTime, this.nav, decoy, this.slowAt(e, alive));
+      let angle = e.shotAngle(this.gameTime, target.player, this.nav, decoy);
       if (angle !== null && e.stats.ranged) {
         const r = e.stats.ranged;
-        // Holographic Disruptors: shots at the player (not at a Rootkit decoy) go up to this many degrees off.
+        // Holographic Disruptors: shots at a player (not at a Rootkit decoy) go up to this many degrees off.
         const atPlayer = !(decoy && !e.guarding);
-        const spread = this.progression.stats.enemyAimSpreadDeg;
+        const spread = target.stats.enemyAimSpreadDeg;
         if (atPlayer && spread > 0) angle += Phaser.Math.DegToRad(Phaser.Math.FloatBetween(-spread, spread));
         (this.enemyBullets.get() as EnemyBullet | null)?.fire(e.x, e.y, angle, r.speed, e.shotDamage, r.range, e);
       }
     }
-    this.drawEnemyBars();
-    this.updateChips(gameDelta / 1000);
-    this.updateCachePrompts();
-    this.minimap?.update();
+  }
 
-    this.drawHud();
-    if (this.player.isDead && !this.gameOver) this.onPlayerDeath();
+  /** Proximity Sensors: speed multiplier for an enemy inside any living player's slow zone (the strongest one counts). */
+  private slowAt(e: Enemy, alive: RunPlayer[]) {
+    let mult = 1;
+    for (const p of alive) {
+      const slow = p.stats.enemySlow;
+      if (slow && Phaser.Math.Distance.Between(e.x, e.y, p.player.x, p.player.y) <= slow.radius) mult = Math.min(mult, Math.max(0, 1 - slow.pct / 100));
+    }
+    return mult;
   }
 
   /**
@@ -515,11 +572,13 @@ export class GameScene extends Phaser.Scene {
     });
   }
 
+  /** Credits are the team's: a chip picked up by anyone counts for everyone (GAME_DESIGN section 9b). */
   private updateChips(dtSeconds: number) {
-    if (this.player.isDead) return;
+    const alive = this.alivePlayers().map((p) => p.player);
+    if (alive.length === 0) return;
     for (const obj of this.chips.getChildren()) {
       const chip = obj as CreditChip;
-      if (chip.active) this.credits += chip.update(this.player.x, this.player.y, dtSeconds, this.progression.stats.magnetRadius);
+      if (chip.active) this.credits += chip.update(alive, dtSeconds);
     }
   }
 
@@ -533,12 +592,31 @@ export class GameScene extends Phaser.Scene {
     this.tweens.timeScale = scale;
   }
 
-  private gainXp(amount: number) {
-    if (this.player.isDead) return;
-    const gained = this.progression.addXp(amount);
-    if (gained === 0) return;
-    this.pendingLevelUps += gained;
-    this.tryStartLevelUp();
+  /** A kill by `killer`: they get all its XP, every living teammate COOP.teammateXpShare of it, at any distance. */
+  private onKill(killer: RunPlayer, enemy: Enemy) {
+    killer.kills++;
+    for (const rp of this.players) {
+      if (!rp.alive) continue;
+      const gained = rp.progression.addXp(enemy.stats.xp * (rp === killer ? 1 : COOP.teammateXpShare));
+      if (gained === 0) continue;
+      if (rp === this.me) {
+        this.pendingLevelUps += gained;
+        this.tryStartLevelUp();
+      } else {
+        this.autoLevelUp(rp, gained);
+      }
+    }
+  }
+
+  /**
+   * The dev-only second player has no picker of its own, so it takes the first choice it is offered.
+   * A stand-in until the teammate picks for themselves (co-op step 5 in docs/PLAN.md).
+   */
+  private autoLevelUp(rp: RunPlayer, levels: number) {
+    for (let i = 0; i < levels; i++) {
+      const choice = rp.progression.rollUpgrades()[0];
+      if (choice) this.applyUpgrade(choice, rp);
+    }
   }
 
   /** Opens the picker for queued level-ups, but never in the middle of a hack input or an E hold: it waits until the player is done. */
@@ -570,9 +648,9 @@ export class GameScene extends Phaser.Scene {
     });
   }
 
-  private applyUpgrade(u: Upgrade) {
+  private applyUpgrade(u: Upgrade, rp = this.me) {
     if (u.type === 'heal') {
-      this.player.heal(this.player.maxHp * u.fraction, PATCH_UP);
+      rp.player.heal(rp.player.maxHp * u.fraction, PATCH_UP);
       return;
     }
     if (u.type === 'credits') {
@@ -583,82 +661,115 @@ export class GameScene extends Phaser.Scene {
       this.blueprints.push(u.cyberwareId);
       return;
     }
-    const hpBefore = this.player.maxHp;
-    this.progression.apply(u);
-    this.skillBar.refresh();
+    const hpBefore = rp.player.maxHp;
+    rp.progression.apply(u);
+    if (rp === this.me) this.skillBar.refresh();
     // Extra max HP from a passive comes with that much HP, so it isn't an empty bar.
-    if (this.player.maxHp > hpBefore) this.player.heal(this.player.maxHp - hpBefore);
+    if (rp.player.maxHp > hpBefore) rp.player.heal(rp.player.maxHp - hpBefore);
 
     const skill = SKILLS[u.skillId];
     if (skill.kind !== 'weapon') return;
-    const existing = this.weapons.find((w) => w.skillId === u.skillId);
+    const existing = rp.weapons.find((w) => w.skillId === u.skillId);
     if (existing) existing.level = u.toLevel;
-    else this.weapons.push(this.createWeapon(u.skillId));
+    else rp.weapons.push(this.createWeapon(u.skillId, rp));
   }
 
-  /** The runtime object for a damage skill, by its behavior. */
-  private createWeapon(skillId: string): Weapon | Virus | SynapticOverload | EmpShock | Rootkit | CombatDrone {
+  /**
+   * One player in the run, with their own level, skills and installed cyberware. Index 0 is the host (or the only player).
+   * Made after the enemy and bullet pools and the navigation exist, since their skills use them.
+   */
+  private createRunPlayer(index: number, x: number, y: number, keys: 'main' | 'dev2'): RunPlayer {
+    const progression = new Progression(STARTING_SKILL, account.installed);
+    const player = new Player(this, x, y, progression.stats, index);
+    if (index > 0) player.setTint(COOP.teammateTint).setTintMode(Phaser.TintModes.MULTIPLY);
+    const rp = new RunPlayer(player, progression, new DefensiveMatrixFx(this, player), new KeyboardInput(this, keys));
+    rp.weapons = [this.createWeapon(STARTING_SKILL, rp)];
+    // Cyberware that acts on its own; the stat pieces live in Progression.
+    const s = progression.stats;
+    rp.discharge = s.discharge ? new Discharge(this, player, this.enemies, s.discharge, (e) => this.onKill(rp, e)) : null;
+    if (s.enemySlow && CYBER_FX.slowRingAlpha > 0) {
+      rp.slowRing = this.add.graphics().setDepth(1);
+      rp.slowRing.lineStyle(2, CYBER_FX.poiNeedleColor, CYBER_FX.slowRingAlpha).strokeCircle(0, 0, s.enemySlow.radius);
+    }
+    return rp;
+  }
+
+  /** The runtime object for one of `rp`'s damage skills, by its behavior. Its kills and XP go to `rp`. */
+  private createWeapon(skillId: string, rp: RunPlayer): Skill {
     const behavior = (SKILLS[skillId] as { behavior?: string }).behavior;
-    const stats = this.progression.stats;
-    if (behavior === 'virus') return new Virus(skillId, this.player, this.enemies, stats, this, (e) => this.onSkillKill(e));
-    if (behavior === 'synaptic') return new SynapticOverload(skillId, this.player, this.enemies, stats, this, (e) => this.onSkillKill(e));
-    if (behavior === 'emp') return new EmpShock(skillId, this.player, this.enemies, stats, this, (e) => this.onSkillKill(e));
-    if (behavior === 'rootkit') return new Rootkit(skillId, this.player, this.enemies, stats, this, (e) => this.onSkillKill(e));
+    const { player, stats } = rp;
+    const onKill = (e: Enemy) => this.onKill(rp, e);
+    if (behavior === 'virus') return new Virus(skillId, player, this.enemies, stats, this, onKill);
+    if (behavior === 'synaptic') return new SynapticOverload(skillId, player, this.enemies, stats, this, onKill);
+    if (behavior === 'emp') return new EmpShock(skillId, player, this.enemies, stats, this, onKill);
+    if (behavior === 'rootkit') return new Rootkit(skillId, player, this.enemies, stats, this, onKill);
     const canHit = (ax: number, ay: number, bx: number, by: number) => this.nav.clearLine(ax, ay, bx, by, SHOT_RADIUS);
-    if (behavior === 'drone') return new CombatDrone(skillId, this.player, this.enemies, this.bullets, stats, this, canHit);
-    return new Weapon(skillId, this.player, this.enemies, this.bullets, stats, canHit);
+    if (behavior === 'drone') return new CombatDrone(skillId, player, this.enemies, this.bullets, stats, this, canHit);
+    return new Weapon(skillId, player, this.enemies, this.bullets, stats, canHit);
   }
 
-  /** An enemy was killed by a skill that doesn't go through the bullet overlap (Virus, Synaptic Overload). */
-  private onSkillKill(enemy: Enemy) {
-    this.kills++;
-    this.gainXp(enemy.stats.xp);
-  }
-
-  /** Starts the next horde once its run time comes (HORDES): alert, long flash at every nearby spawn point, then the enemies. */
-  /** Target density (DENSITY): counts the swarm around the player and opens extra spawn points ahead of them when short. */
+  /**
+   * Target density (DENSITY): counts the swarm around each living player and opens extra spawn points ahead of them when short.
+   * Enemies near a teammate count for them too, so players standing together share one target (co-op step 8 tunes this).
+   */
   private topUpDensity() {
     if (this.gameTime < this.nextDensityAt) return;
     this.nextDensityAt = this.gameTime + DENSITY.checkMs;
-    if (this.enemies.countActive(true) + this.spawner.waiting >= SPAWNING.maxEnemies) return;
+    const alive = this.alivePlayers();
+    const positions = alive.map((p) => p.player);
     const r2 = DENSITY.radius ** 2;
-    let nearby = this.spawner.waiting;
-    for (const obj of this.enemies.getChildren()) {
-      const e = obj as Enemy;
-      if (!e.active || e.hijacked || e.guarding || e.stats.stationary) continue;
-      if ((e.x - this.player.x) ** 2 + (e.y - this.player.y) ** 2 <= r2) nearby++;
-    }
-    const v = (this.player.body as Phaser.Physics.Arcade.Body).velocity;
-    const speed = v.length();
-    const heading = speed >= DENSITY.minSpeed ? { x: v.x / speed, y: v.y / speed } : null;
     const seconds = this.elapsedMs / 1000;
-    this.spawner.topUp(this.gameTime, this.player.x, this.player.y, heading, densityTargetAt(seconds), nearby, () => this.rollEnemyType(seconds), exitGroupAt(seconds));
+    for (const rp of alive) {
+      if (this.enemies.countActive(true) + this.spawner.waiting >= SPAWNING.maxEnemies) return;
+      const { x, y } = rp.player;
+      let nearby = this.spawner.waiting;
+      for (const obj of this.enemies.getChildren()) {
+        const e = obj as Enemy;
+        if (!e.active || e.hijacked || e.guarding || e.stats.stationary) continue;
+        if ((e.x - x) ** 2 + (e.y - y) ** 2 <= r2) nearby++;
+      }
+      const v = (rp.player.body as Phaser.Physics.Arcade.Body).velocity;
+      const speed = v.length();
+      const heading = speed >= DENSITY.minSpeed ? { x: v.x / speed, y: v.y / speed } : null;
+      this.spawner.topUp(this.gameTime, x, y, heading, densityTargetAt(seconds), nearby, () => this.rollEnemyType(seconds), exitGroupAt(seconds), positions);
+    }
   }
 
+  /** Starts the next horde once its run time comes (HORDES): alert, long flash at every spawn point near each living player, then the enemies. */
   private startHordes() {
     const wave = HORDES.waves[this.nextHorde];
     if (!wave || this.elapsedMs / 1000 < wave.atSec) return;
     this.nextHorde++;
     const seconds = this.elapsedMs / 1000;
-    // Still bound by the enemy cap, counting the ones already waiting behind doors.
-    const room = SPAWNING.maxEnemies - this.enemies.countActive(true) - this.spawner.waiting;
-    this.spawner.horde(this.gameTime, this.player.x, this.player.y, Math.min(wave.count, room), () => this.rollEnemyType(seconds), HORDES.warningMs);
+    const alive = this.alivePlayers();
+    const positions = alive.map((p) => p.player);
+    for (const rp of alive) {
+      // Still bound by the enemy cap, counting the ones already waiting behind doors.
+      const room = SPAWNING.maxEnemies - this.enemies.countActive(true) - this.spawner.waiting;
+      this.spawner.horde(this.gameTime, rp.player.x, rp.player.y, Math.min(wave.count, room), () => this.rollEnemyType(seconds), HORDES.warningMs, positions);
+    }
     this.hordeAlert.show(this.gameTime, this.nextHorde, HORDES.waves.length);
   }
 
+  /** Every living player has their own spawn stream at the normal rate (GAME_DESIGN section 9b). */
   private spawnEnemies(time: number) {
-    if (time < this.nextSpawnAt) return;
+    const alive = this.alivePlayers();
+    const positions = alive.map((p) => p.player);
     const seconds = this.elapsedMs / 1000;
     const interval = 1000 / spawnsPerSecond(seconds);
-    // Hacking draws enemies in a bit faster; every factory destroyed slows the whole map down.
-    // Counted from when this spawn was due (not from this frame), so frame timing doesn't slow the rate down; after a long gap it restarts from now.
-    const due = time - this.nextSpawnAt < 1000 ? this.nextSpawnAt : time;
-    this.nextSpawnAt = due + (interval * (this.objectives.hacking ? HACK.spawnIntervalMultiplier : 1)) / this.factories.rateFactor;
+    for (const rp of alive) {
+      if (time < rp.nextSpawnAt) continue;
+      // Hacking draws enemies in a bit faster; every factory destroyed slows the whole map down.
+      // Counted from when this spawn was due (not from this frame), so frame timing doesn't slow the rate down; after a long gap it restarts from now.
+      const due = time - rp.nextSpawnAt < 1000 ? rp.nextSpawnAt : time;
+      const hacking = rp === this.me && this.objectives.hacking;
+      rp.nextSpawnAt = due + (interval * (hacking ? HACK.spawnIntervalMultiplier : 1)) / this.factories.rateFactor;
 
-    // Enemies behind a flashing door count towards the cap already.
-    if (this.enemies.countActive(true) + this.spawner.waiting >= SPAWNING.maxEnemies) return;
-    // The enemy comes out of a spawn point near the player (factories and small exits, see Spawner).
-    this.spawner.request(time, this.player.x, this.player.y, () => this.rollEnemyType(seconds), exitGroupAt(seconds));
+      // Enemies behind a flashing door count towards the cap already.
+      if (this.enemies.countActive(true) + this.spawner.waiting >= SPAWNING.maxEnemies) return;
+      // The enemy comes out of a spawn point near this player (factories and small exits, see Spawner).
+      this.spawner.request(time, rp.player.x, rp.player.y, () => this.rollEnemyType(seconds), exitGroupAt(seconds), positions);
+    }
   }
 
   /** Run-clock multipliers for swarm enemies spawned now (ENEMY_SCALING). */
@@ -716,21 +827,19 @@ export class GameScene extends Phaser.Scene {
     const t = Math.floor(this.elapsedMs / 1000);
     const time = `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
     this.clockText.setText(time);
-    this.hud.setText(`lv ${this.progression.level}   kills ${this.kills}   credits ${this.credits}   blueprints ${this.blueprints.length}`);
+    this.hud.setText(`lv ${this.progression.level}   kills ${this.me.kills}   credits ${this.credits}   blueprints ${this.blueprints.length}`);
     this.objectivePanel.update();
     this.objectiveMarker.update();
     this.poiMarker?.update();
+    this.teammateMarker?.update();
   }
 
-  /** The installed cyberware that needs its own objects in the run (docs/CYBERWARE.md). Stat pieces live in Progression. */
+  /**
+   * This screen's cyberware HUD (docs/CYBERWARE.md). Cyberware that acts in the world is made per player in
+   * createRunPlayer; stat pieces live in Progression.
+   */
   private createCyberware() {
     const s = this.progression.stats;
-    this.discharge = s.discharge ? new Discharge(this, this.player, this.enemies, s.discharge, (e) => this.onSkillKill(e)) : null;
-    this.slowRing = null;
-    if (s.enemySlow && CYBER_FX.slowRingAlpha > 0) {
-      this.slowRing = this.add.graphics().setDepth(1);
-      this.slowRing.lineStyle(2, CYBER_FX.poiNeedleColor, CYBER_FX.slowRingAlpha).strokeCircle(0, 0, s.enemySlow.radius);
-    }
     // Optic Nerve HUD: the nearest camera pole or ATM still usable.
     this.poiMarker = s.poiCompass
       ? new ObjectiveMarker(
@@ -750,11 +859,11 @@ export class GameScene extends Phaser.Scene {
   /**
    * Sends a player bullet back at whoever fired `bullet`, at its original damage (straight back if the shooter is gone).
    */
-  private ricochet(bullet: EnemyBullet) {
+  private ricochet(bullet: EnemyBullet, rp: RunPlayer) {
     const shooter = bullet.shooter?.active ? bullet.shooter : null;
     const v = bullet.body!.velocity;
     const angle = shooter ? Phaser.Math.Angle.Between(bullet.x, bullet.y, shooter.x, shooter.y) : Math.atan2(-v.y, -v.x);
-    (this.bullets.get() as Bullet | null)?.fire(bullet.x, bullet.y, angle, CYBER_FX.ricochetSpeed, bullet.damage, 0, bullet.maxDistance, 'bullet-enemy', 'carbonFiberSkin');
+    (this.bullets.get() as Bullet | null)?.fire(bullet.x, bullet.y, angle, CYBER_FX.ricochetSpeed, bullet.damage, 0, bullet.maxDistance, 'bullet-enemy', 'carbonFiberSkin', rp.index);
   }
 
   private endRun(won = false) {
@@ -776,7 +885,7 @@ export class GameScene extends Phaser.Scene {
     new ResultsScreen(this, {
       won,
       level: this.progression.level,
-      kills: this.kills,
+      kills: this.me.kills,
       timeMs: this.elapsedMs,
       objectivesDone: this.objectives.entries.filter((e) => e.done).length,
       objectivesTotal: this.objectives.entries.length,
