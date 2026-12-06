@@ -95,8 +95,7 @@ export class Hack {
   /** Prompts still to come, with the progress at which each one appears. */
   private upcoming: { at: number; kind: PromptKind }[];
 
-  /** @param speed multiplier on how fast the upload runs (cyberware); decay and halts are unaffected. */
-  constructor(private speed = 1) {
+  constructor() {
     const count = randInt(HACK.promptCount.min, HACK.promptCount.max);
     // Each prompt kind at most once per hack.
     this.upcoming = shuffled(KINDS)
@@ -119,7 +118,8 @@ export class Hack {
     this.haltMs = Math.max(this.haltMs, ms);
   }
 
-  update(deltaMs: number, inRange: boolean) {
+  /** `speed`: multiplier on how fast the upload runs (hack-speed cyberware of whoever is at the server); decay and halts are unaffected. */
+  update(deltaMs: number, inRange: boolean, speed = 1) {
     if (this.complete) return;
     this.haltMs = Math.max(0, this.haltMs - deltaMs);
 
@@ -129,7 +129,7 @@ export class Hack {
     }
     if (this.prompt || this.haltMs > 0) return;
 
-    this.progress = Math.min(1, this.progress + (deltaMs * this.speed) / HACK.durationMs);
+    this.progress = Math.min(1, this.progress + (deltaMs * speed) / HACK.durationMs);
     const next = this.upcoming[0];
     if (next && this.progress >= next.at) {
       this.progress = next.at;

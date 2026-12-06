@@ -12,7 +12,8 @@ import { CameraHack, pickPolePositions } from './CameraHack';
 import type { City, Point } from './City';
 import { Connect } from './Connect';
 import { Hack, INTERACT_KEY, promptWords, type KeyResult } from './Hack';
-import type { TouchInteract, TouchTarget } from '../ui/TouchInteract';
+import type { Actor, TypedInput } from './PlayerInput';
+import type { TouchInteract } from '../ui/TouchInteract';
 
 /** The prompt that takes input right now, as the touch prompt panel needs it (GAME_DESIGN section 8b). */
 export interface TouchPrompt {
@@ -35,6 +36,8 @@ export interface ObjectiveEntry {
   /** Hack state; only for 'hackServer' objectives. */
   hack: Hack | null;
   server: HackServer | null;
+  /** The player who answers the current prompt (hack servers and nothing else): see Objectives. */
+  typist: Player | null;
   /** Only for 'encryptionKey' objectives, until picked up. */
   dossier: Dossier | null;
   /** The Goon guarding the dossier. Hunts the player for good once the dossier is taken. */
@@ -42,6 +45,8 @@ export interface ObjectiveEntry {
   /** Only for 'connectServers' objectives: the state and the look of the two servers and the cable. */
   connect: Connect | null;
   cable: CableServers | null;
+  /** The player carrying the cable, while it is carried. */
+  carrier: Player | null;
   /** Only for 'stealSecrets' objectives: the outposts (kept after they die, to count them) and their drone timers. */
   outposts: Outpost[] | null;
   /** Only for 'destroyFactories' objectives: how many factories have gone down so far. */
@@ -55,41 +60,58 @@ interface Outpost {
   spawnTimerMs: number;
 }
 
+interface Pole {
+  pole: CameraPole;
+  hack: CameraHack;
+  /** The player who types the PIN and the command, while one is up. */
+  typist: Player | null;
+}
+
 /** Spawns an enemy of the given type (the scene owns the enemy pool). `hp` overrides the type's hp. */
 export type EnemySpawner = (x: number, y: number, type: string, hp?: number) => Enemy | null;
 
+const dist = (a: Point, b: Point) => Phaser.Math.Distance.Between(a.x, a.y, b.x, b.y);
+
 /**
- * Runs the objectives of a run. All of them are in the world from the start and can be done in
- * any order. Only the closest server in range is "engaged" (progresses and takes key input).
+ * Runs the objectives of a run. All of them are in the world from the start and can be done in any order.
+ * Each player engages the closest server in range of them (it progresses and takes their input).
  * Objective types: "hack server", "encryption key" (a Goon guards a dossier you walk onto)
  * and "connect servers" (carry a cable from one server to another, hold E to attach).
+ *
+ * Co-op (GAME_DESIGN section 9b): input comes in as each player's commands (`Actor`), not from the keyboard.
+ * - Hack server: progress fills while either player is in range. Each prompt goes to whoever is closest when it pops
+ *   up (the typist); only they answer it. If the typist leaves range it passes to a teammate in range.
+ * - Connect servers: whoever grabs the cable carries it, and only they can attach or drop it.
+ * - Camera pole: any player in range can do any step; typed steps go to a typist like a server's prompts.
+ * - Dossier and secrets: whoever walks onto them. Extraction: every living player in the ring.
+ * The screen's own player (`viewer`) decides what the HUD shows: the compass, the active objective, the touch prompt.
  */
 export class Objectives {
   readonly entries: ObjectiveEntry[];
-  /** E key for the cable. Not captured, so the browser keeps its shortcuts. */
-  private eKey: Phaser.Input.Keyboard.Key;
-  /** The server the player is currently hacking, or null. */
-  private engaged: ObjectiveEntry | null = null;
+  /** Each player's engaged server (the closest hack server in range of them). */
+  private engaged = new Map<Player, ObjectiveEntry>();
   private scene: Phaser.Scene;
   /** Revealed after the last objective is done; null before that. */
   private extraction: ExtractionPoint | null = null;
-  /** ms left on the extraction countdown while the player stands in the ring. */
+  /** ms left on the extraction countdown while everyone stands in the ring. */
   private countdownMs = 0;
   private counting = false;
   /** The optional camera poles: not objectives, but they share the keys and the hack rules. Each has its own hack, and either one reveals the map. */
-  readonly poles: { pole: CameraPole; hack: CameraHack }[];
+  readonly poles: Pole[];
   private mapRevealed = false;
   /** Where the extraction point opens: the subway station on the exit plaza. */
   private exit: Point;
   /** The doors of the factories still standing; set by the scene once the factories exist. For the compass. */
   private standingFactories: () => Point[] = () => [];
-  /** Touch stand-ins for E: a tap this frame, and the hold targets (any of them held counts as E held). */
-  private tapE = false;
-  private holds: TouchTarget[] = [];
+  /** Players who held interact on the last update (a level-up waits for that to end). */
+  private heldLast = new Set<Player>();
+  /** The players still standing as of the last update. */
+  private actors: Actor[] = [];
 
   constructor(
     scene: Phaser.Scene,
-    private player: Player,
+    /** The screen's own player. */
+    private viewer: Player,
     /** Keys are ignored while this returns false (paused, level-up picker, game over). */
     private acceptingInput: () => boolean,
     private onExtracted: () => void,
@@ -100,22 +122,25 @@ export class Objectives {
     caches: Point[],
     private spawnEnemy: EnemySpawner,
     touch: TouchInteract,
+    /** A tap on an object (touch) means interact for the screen's own player. */
+    private touchInteract: () => void,
   ) {
     this.scene = scene;
     this.exit = city.exit;
     this.entries = defs.map((def) => ({
       def,
-      hack: def.type === 'hackServer' ? new Hack(player.stats.hackSpeedMult) : null,
+      hack: def.type === 'hackServer' ? new Hack() : null,
       server: null,
+      typist: null,
       dossier: null,
       goon: null,
-      connect: def.type === 'connectServers' ? new Connect(player.stats.hackSpeedMult) : null,
+      connect: def.type === 'connectServers' ? new Connect() : null,
       cable: null,
+      carrier: null,
       outposts: null,
       factoriesDown: 0,
       done: false,
     }));
-    this.eKey = scene.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.E, false);
     for (const e of this.entries) {
       const { x, y } = e.def;
       if (e.def.type === 'hackServer') {
@@ -132,41 +157,39 @@ export class Objectives {
         e.goon?.setGuard();
       }
     }
-    this.poles = pickPolePositions(city, [...this.mapPoints, ...caches]).map((p) => ({ pole: new CameraPole(scene, p.x, p.y), hack: new CameraHack(player.stats.hackSpeedMult) }));
+    this.poles = pickPolePositions(city, [...this.mapPoints, ...caches]).map((p) => ({ pole: new CameraPole(scene, p.x, p.y), hack: new CameraHack(), typist: null }));
     this.addTouchTargets(touch);
-    scene.input.keyboard!.on('keydown', this.onKey, this);
-    scene.events.once('shutdown', () => {
-      scene.input.keyboard?.off('keydown', this.onKey, this);
-      scene.input.keyboard?.removeKey(this.eKey);
-    });
   }
 
-  /** Touch: tap the server to smack it, tap a cable server to grab, hold the other to attach, hold a pole to insert the worm. */
+  /**
+   * Touch, for the screen's own player: tap the server to smack it, tap a cable server to grab, hold the other to attach,
+   * hold a pole to insert the worm. A tap counts as pressing interact, a hold as holding it (see LocalControls).
+   */
   private addTouchTargets(touch: TouchInteract) {
-    const ok = () => this.acceptingInput() && !this.typing;
-    const tapE = () => (this.tapE = true);
+    const me = this.viewer;
+    const ok = () => this.acceptingInput() && !this.typingFor(me);
     for (const e of this.entries) {
       if (e.server) {
-        touch.tap(e.server.x, e.server.y, () => ok() && this.engaged === e && e.hack?.prompt?.kind === 'smack', () => this.smack(e));
+        touch.tap(e.server.x, e.server.y, () => ok() && this.engaged.get(me) === e && e.typist === me && e.hack?.prompt?.kind === 'smack', this.touchInteract);
       }
       if (e.cable && e.connect) {
         const c = e.connect;
-        const near = (side: 'a' | 'b') => this.playerWithin(e.cable![side], side === 'a' ? CONNECT_SERVERS.grabRadius : CONNECT_SERVERS.attachRadius);
+        const near = (side: 'a' | 'b') => dist(me, e.cable![side]) <= (side === 'a' ? CONNECT_SERVERS.grabRadius : CONNECT_SERVERS.attachRadius);
         for (const side of ['a', 'b'] as const) {
           const at = e.cable[side];
-          touch.tap(at.x, at.y, () => ok() && !e.done && !c.grabbed && near(side), tapE);
-          this.holds.push(touch.hold(at.x, at.y, () => ok() && !e.done && c.grabbed && c.from !== side && near(side)));
+          touch.tap(at.x, at.y, () => ok() && !e.done && !c.grabbed && near(side), this.touchInteract);
+          touch.hold(at.x, at.y, () => ok() && !e.done && c.grabbed && e.carrier === me && c.from !== side && near(side));
         }
       }
     }
     for (const p of this.poles) {
-      this.holds.push(touch.hold(p.pole.x, p.pole.y, () => ok() && !this.mapRevealed && p.hack.step === 'worm' && this.playerWithin(p.pole, CAMERA_POLE.range)));
+      touch.hold(p.pole.x, p.pole.y, () => ok() && !this.mapRevealed && p.hack.step === 'worm' && dist(me, p.pole) <= CAMERA_POLE.range);
     }
   }
 
-  /** Touch: a double tap on open ground drops a cable being carried (like E away from the target server). */
-  onDoubleTap() {
-    if (this.entries.some((e) => !e.done && e.connect?.grabbed)) this.tapE = true;
+  /** True while `player` carries a cable (a touch double tap on open ground drops it). */
+  carrying(player: Player) {
+    return this.entries.some((e) => !e.done && e.carrier === player);
   }
 
   /** One smack on the server (E, or a tap on the server). */
@@ -215,18 +238,23 @@ export class Objectives {
     }
   }
 
-  /** Steal secrets: outposts spawn drones while the player is near; once all are down the secrets appear. */
+  /** True if any player still standing is within `radius` of `p`. */
+  private anyWithin(p: Point, radius: number) {
+    return this.actors.some((a) => dist(a.player, p) <= radius);
+  }
+
+  /** Steal secrets: outposts spawn drones while a player is near; once all are down the secrets appear. */
   private updateStealSecrets(e: ObjectiveEntry, deltaMs: number) {
     const outposts = e.outposts!;
     if (e.dossier) {
-      if (this.playerWithin(e.dossier, STEAL_SECRETS.pickupRadius)) this.finish(e);
+      if (this.anyWithin(e.dossier, STEAL_SECRETS.pickupRadius)) this.finish(e);
       return;
     }
     let alive = 0;
     for (const o of outposts) {
       if (!Objectives.standing(o)) continue;
       alive++;
-      if (!this.playerWithin(o.enemy, STEAL_SECRETS.spawnTriggerRadius)) continue;
+      if (!this.anyWithin(o.enemy, STEAL_SECRETS.spawnTriggerRadius)) continue;
       o.spawnTimerMs -= deltaMs;
       if (o.spawnTimerMs > 0) continue;
       o.spawnTimerMs = STEAL_SECRETS.spawnIntervalMs;
@@ -241,18 +269,19 @@ export class Objectives {
     return this.entries.every((e) => e.done);
   }
 
-  /** World position the compass points at: the closest unfinished objective, or the extraction point once all are done. */
+  /** World position the screen's compass points at: the closest unfinished objective, or the extraction point once all are done. */
   get target() {
     if (this.isComplete) return this.exit;
+    const from = this.viewer;
     let best: ObjectiveEntry | null = null;
     let bestDist = Infinity;
     let spot: Point | null = null;
     for (const e of this.entries) {
       if (e.done) continue;
       // The factory objective has no spot of its own: it points at the closest factory still standing.
-      const at = e.def.type === 'destroyFactories' ? this.closestFactory() : { x: e.def.x, y: e.def.y };
+      const at = e.def.type === 'destroyFactories' ? this.closestFactory(from) : { x: e.def.x, y: e.def.y };
       if (!at) continue;
-      const d = Phaser.Math.Distance.Between(this.player.x, this.player.y, at.x, at.y);
+      const d = dist(from, at);
       if (d < bestDist) {
         best = e;
         bestDist = d;
@@ -261,15 +290,15 @@ export class Objectives {
     }
     if (!best) return null;
     // With the cable in hand the way leads to the second server.
-    if (best.connect?.grabbed && best.cable) return best.connect.from === 'a' ? { x: best.cable.b.x, y: best.cable.b.y } : { x: best.cable.a.x, y: best.cable.a.y };
+    if (best.connect?.grabbed && best.carrier === from && best.cable) return best.connect.from === 'a' ? { x: best.cable.b.x, y: best.cable.b.y } : { x: best.cable.a.x, y: best.cable.a.y };
     return spot;
   }
 
-  private closestFactory(): Point | null {
+  private closestFactory(from: Point): Point | null {
     let best: Point | null = null;
     let bestDist = Infinity;
     for (const f of this.standingFactories()) {
-      const d = Phaser.Math.Distance.Between(this.player.x, this.player.y, f.x, f.y);
+      const d = dist(from, f);
       if (d < bestDist) {
         best = f;
         bestDist = d;
@@ -289,14 +318,14 @@ export class Objectives {
     return points;
   }
 
-  /** The objective being hacked right now, or null. */
+  /** The objective the screen's own player is hacking right now, or null. */
   get current() {
-    return this.engaged;
+    return this.engaged.get(this.viewer) ?? null;
   }
 
-  /** True while the player is hacking: in range of a server, or working on a camera pole. */
-  get hacking() {
-    return this.engaged !== null || this.polesInRange.some((p) => p.hack.started);
+  /** True while `player` is hacking: in range of a server, or at a camera pole whose hack has begun. Draws enemies in faster. */
+  isHacking(player: Player) {
+    return this.engaged.has(player) || this.polesInRange(player).some((p) => p.hack.started);
   }
 
   /** Camera poles that can still be hacked: all of them until one reveals the map, then none. */
@@ -304,68 +333,73 @@ export class Objectives {
     return this.mapRevealed ? [] : this.poles.map((p) => p.pole);
   }
 
-  /** The camera poles the player is within range of (the map is only revealed once, so none after that). */
-  private get polesInRange() {
-    return this.mapRevealed ? [] : this.poles.filter((p) => this.playerWithin(p.pole, CAMERA_POLE.range));
+  /** The camera poles within range of a player (the map is only revealed once, so none after that). */
+  private polesInRange(player: Point) {
+    return this.mapRevealed ? [] : this.poles.filter((p) => dist(player, p.pole) <= CAMERA_POLE.range);
   }
 
-  /** The pole that owns typed letters right now, if any. */
-  private get typingPole() {
-    return this.polesInRange.find((p) => p.hack.typing) ?? null;
+  /** The pole whose typed step `player` answers right now, if any. */
+  private typingPoleOf(player: Player) {
+    return this.mapRevealed ? null : (this.poles.find((p) => p.typist === player && p.hack.typing) ?? null);
   }
 
-  /** True while typed letters belong to a camera pole. */
-  private get cameraTyping() {
-    return this.typingPole !== null;
+  /** The server whose prompt `player` answers right now, if any. */
+  private promptServerOf(player: Player) {
+    const e = this.engaged.get(player);
+    return e && e.typist === player && e.hack?.prompt ? e : null;
   }
 
-  /** True while typed letters belong to a prompt (so P must not pause, WASD must not move). */
-  get typing() {
-    return (this.engaged !== null && !!this.engaged.hack?.typing) || this.cameraTyping;
+  /** True while a prompt takes `player`'s typed letters (so WASD doesn't move them, E is a letter and P doesn't pause). */
+  typingFor(player: Player) {
+    return !!this.promptServerOf(player)?.hack?.typing || this.typingPoleOf(player) !== null;
   }
 
-  /** E (key or touch hold) was held on the last update. */
-  private eHeldLast = false;
-
-  /** True while the player is in the middle of an input: a hack prompt, a camera pole step, or holding E. A level-up waits for this to end. */
-  get busy() {
-    const prompt = this.engaged?.hack?.prompt != null;
-    const pole = this.polesInRange.some((p) => p.hack.started && !p.hack.done);
-    return this.typing || prompt || pole || this.eHeldLast;
+  /** True while `player` is in the middle of an input: a hack prompt, a camera pole step, or holding E. A level-up waits for this to end. */
+  busyFor(player: Player) {
+    const prompt = this.engaged.get(player)?.hack?.prompt != null;
+    const pole = this.polesInRange(player).some((p) => p.hack.started && !p.hack.done);
+    return this.typingFor(player) || prompt || pole || this.heldLast.has(player);
   }
 
-  private onExtraction() {
-    return Phaser.Math.Distance.Between(this.player.x, this.player.y, this.exit.x, this.exit.y) <= EXTRACTION.radius;
+  /** `player` took damage: it halts the server they're at, restarts a pole hold near them and the attach of a cable they carry. */
+  onPlayerHit(player: Player) {
+    this.engaged.get(player)?.hack?.halt(HACK.damageHaltMs);
+    for (const p of this.polesInRange(player)) p.hack.resetHold();
+    for (const e of this.entries) if (!e.done && e.carrier === player) e.connect?.reset();
   }
 
-  /** Call when the player took damage. */
-  onPlayerHit() {
-    this.engaged?.hack?.halt(HACK.damageHaltMs);
-    for (const p of this.poles) p.hack.resetHold();
-    for (const e of this.entries) if (!e.done) e.connect?.reset();
-  }
-
-  update(deltaMs: number) {
-    // Keep the current server while still in range (so two overlapping rings don't flip-flop);
+  /** `actors`: the players still standing, with this frame's commands. */
+  update(deltaMs: number, actors: Actor[]) {
+    this.actors = actors;
+    const players = actors.map((a) => a.player);
+    // Keep each player's current server while they stay in range (so two overlapping rings don't flip-flop);
     // otherwise engage the closest one in range.
-    if (!this.engaged || this.engaged.done || !this.inRange(this.engaged)) this.engaged = this.closestInRange();
+    for (const p of [...this.engaged.keys()]) if (!players.includes(p)) this.engaged.delete(p);
+    for (const p of players) {
+      const e = this.engaged.get(p);
+      const keep = e && !e.done && this.inRange(p, e) ? e : this.closestInRange(p);
+      if (keep) this.engaged.set(p, keep);
+      else this.engaged.delete(p);
+    }
 
-    // E only counts while the game takes input and no prompt owns the keyboard.
-    const eOk = this.acceptingInput() && !this.typing;
-    const ePressed = (Phaser.Input.Keyboard.JustDown(this.eKey) || this.tapE) && eOk;
-    const eHeld = (this.eKey.isDown || this.holds.some((h) => h.held)) && eOk;
-    this.tapE = false;
-    this.eHeldLast = eHeld;
+    // Commands only count while the game takes input.
+    const accepting = this.acceptingInput();
+    this.heldLast = new Set(accepting ? actors.filter((a) => a.cmd.interactHeld).map((a) => a.player) : []);
+    if (accepting) {
+      for (const a of actors) {
+        // Smack: interact on the server whose smack prompt this player has.
+        const e = this.promptServerOf(a.player);
+        if (a.cmd.interact && e?.hack?.prompt?.kind === 'smack') this.smack(e);
+        for (const t of a.cmd.typed) this.applyTyped(a.player, t);
+      }
+    }
+    const pressed = (a: Actor) => accepting && a.cmd.interact;
+    const held = (a: Actor) => accepting && a.cmd.interactHeld;
 
     for (const e of this.entries) {
       if (e.done) continue;
       if (e.connect && e.cable) {
-        if (e.connect.grabbed) this.tetherPlayer(e.connect.from === 'a' ? e.cable.a : e.cable.b);
-        const nearA = this.playerWithin(e.cable.a, CONNECT_SERVERS.grabRadius);
-        const nearB = this.playerWithin(e.cable.b, CONNECT_SERVERS.attachRadius);
-        e.connect.update(deltaMs, ePressed, eHeld, nearA, nearB, this.player.x, this.player.y);
-        e.cable.render(e.connect, this.player.x, this.player.y, nearA, nearB);
-        if (e.connect.complete) this.finish(e);
+        this.updateConnect(e, e.connect, e.cable, deltaMs, pressed, held);
         continue;
       }
       if (e.outposts) {
@@ -374,22 +408,24 @@ export class Objectives {
       }
       if (e.def.type === 'destroyFactories') continue; // finished by onFactoryDestroyed
       if (e.dossier) {
-        const near = Phaser.Math.Distance.Between(this.player.x, this.player.y, e.def.x, e.def.y) <= ENCRYPTION_KEY.pickupRadius;
-        if (near) this.finish(e);
+        if (this.anyWithin(e.def, ENCRYPTION_KEY.pickupRadius)) this.finish(e);
         continue;
       }
       if (!e.server || !e.hack) continue;
-      const inRange = e === this.engaged;
-      e.hack.update(deltaMs, inRange);
+      const at = players.filter((p) => this.engaged.get(p) === e);
+      const inRange = at.length > 0;
+      e.hack.update(deltaMs, inRange, Math.max(1, ...at.map((p) => p.stats.hackSpeedMult)));
+      e.typist = e.hack.prompt ? this.pickTypist(e.typist, at, e.def) : null;
       e.server.render(e.hack, inRange);
       if (e.hack.complete) this.finish(e);
     }
-    this.updateCameraPole(deltaMs, eHeld);
-    this.player.typingLock = this.typing;
+    this.updateCameraPoles(deltaMs, held);
+    for (const p of players) p.typingLock = this.typingFor(p);
 
     if (this.extraction) {
-      if (!this.onExtraction()) {
-        // Leaving the ring cancels the countdown: it starts over on the way back in.
+      // Everyone still standing has to be in the ring. Leaving it cancels the countdown: it starts over on the way back in.
+      const allIn = players.length > 0 && players.every((p) => dist(p, this.exit) <= EXTRACTION.radius);
+      if (!allIn) {
         this.counting = false;
         this.countdownMs = 0;
       } else {
@@ -404,7 +440,48 @@ export class Objectives {
     }
   }
 
-  private updateCameraPole(deltaMs: number, eHeld: boolean) {
+  /** Keeps the current typist while they are still at the spot; otherwise the closest player there, or nobody. */
+  private pickTypist(current: Player | null, at: Player[], spot: Point): Player | null {
+    if (current && at.includes(current)) return current;
+    let best: Player | null = null;
+    for (const p of at) if (!best || dist(p, spot) < dist(best, spot)) best = p;
+    return best;
+  }
+
+  /** Connect servers: anyone can grab the cable; from then on only the carrier's commands move it on. */
+  private updateConnect(e: ObjectiveEntry, c: Connect, cable: CableServers, deltaMs: number, pressed: (a: Actor) => boolean, held: (a: Actor) => boolean) {
+    const nearA = (p: Point) => dist(p, cable.a) <= CONNECT_SERVERS.grabRadius;
+    const nearB = (p: Point) => dist(p, cable.b) <= CONNECT_SERVERS.attachRadius;
+    if (c.grabbed && e.carrier) {
+      const carrier = this.actors.find((a) => a.player === e.carrier);
+      if (!carrier) {
+        // The carrier went down: the cable falls where they stood.
+        c.drop(e.carrier.x, e.carrier.y);
+      } else {
+        const p = carrier.player;
+        this.tether(p, c.from === 'a' ? cable.a : cable.b);
+        c.update(deltaMs, pressed(carrier), held(carrier), nearA(p), nearB(p), p.x, p.y, p.stats.hackSpeedMult);
+      }
+    } else {
+      const grabber = this.actors.find((a) => pressed(a) && (nearA(a.player) || nearB(a.player)));
+      if (grabber) {
+        const p = grabber.player;
+        c.update(deltaMs, true, held(grabber), nearA(p), nearB(p), p.x, p.y, p.stats.hackSpeedMult);
+        e.carrier = p;
+      } else {
+        c.update(deltaMs, false, false, false, false, 0, 0); // runs the unwind of a dropped cable
+      }
+    }
+    if (!c.grabbed) e.carrier = null;
+    // Drawn from the carrier's end; before anyone has it, the grab hint shows while any player is near a server.
+    const end = e.carrier ?? this.viewer;
+    const shown = e.carrier ? [e.carrier] : this.actors.map((a) => a.player);
+    cable.render(c, end.x, end.y, shown.some(nearA), shown.some(nearB));
+    if (c.complete) this.finish(e);
+  }
+
+  /** Camera poles: any player in range can hold for the worm; the PIN and the command go to a typist, like a server's prompts. */
+  private updateCameraPoles(deltaMs: number, held: (a: Actor) => boolean) {
     if (this.mapRevealed) return;
     const done = this.poles.find((p) => p.hack.done);
     if (done) {
@@ -415,41 +492,40 @@ export class Objectives {
       return;
     }
     for (const p of this.poles) {
-      const inRange = this.playerWithin(p.pole, CAMERA_POLE.range);
-      p.hack.update(deltaMs, eHeld, inRange);
-      p.pole.render(p.hack, inRange);
+      const there = this.actors.filter((a) => dist(a.player, p.pole) <= CAMERA_POLE.range);
+      const holders = there.filter(held);
+      const speed = Math.max(1, ...(holders.length ? holders : there).map((a) => a.player.stats.hackSpeedMult));
+      p.hack.update(deltaMs, holders.length > 0, there.length > 0, speed);
+      p.typist = p.hack.typing ? this.pickTypist(p.typist, there.map((a) => a.player), p.pole) : null;
+      p.pole.render(p.hack, there.length > 0);
     }
   }
 
-  /** Holds the player inside the cable's reach: pulled back onto the circle, outward movement cancelled so they slide along it. */
-  private tetherPlayer(anchor: { x: number; y: number }) {
+  /** Holds a player inside the cable's reach: pulled back onto the circle, outward movement cancelled so they slide along it. */
+  private tether(player: Player, anchor: { x: number; y: number }) {
     const max = CONNECT_SERVERS.maxCableLength;
-    const dx = this.player.x - anchor.x;
-    const dy = this.player.y - anchor.y;
-    const dist = Math.hypot(dx, dy);
-    if (dist < max) return;
-    const nx = dx / dist;
-    const ny = dy / dist;
-    this.player.setPosition(anchor.x + nx * max, anchor.y + ny * max);
-    const body = this.player.body as Phaser.Physics.Arcade.Body;
+    const dx = player.x - anchor.x;
+    const dy = player.y - anchor.y;
+    const d = Math.hypot(dx, dy);
+    if (d < max) return;
+    const nx = dx / d;
+    const ny = dy / d;
+    player.setPosition(anchor.x + nx * max, anchor.y + ny * max);
+    const body = player.body as Phaser.Physics.Arcade.Body;
     const outward = body.velocity.x * nx + body.velocity.y * ny;
     if (outward > 0) body.setVelocity(body.velocity.x - outward * nx, body.velocity.y - outward * ny);
   }
 
-  private playerWithin(p: { x: number; y: number }, radius: number) {
-    return Phaser.Math.Distance.Between(this.player.x, this.player.y, p.x, p.y) <= radius;
+  private inRange(player: Point, e: ObjectiveEntry) {
+    return dist(player, e.def) <= HACK.range;
   }
 
-  private inRange(e: ObjectiveEntry) {
-    return Phaser.Math.Distance.Between(this.player.x, this.player.y, e.def.x, e.def.y) <= HACK.range;
-  }
-
-  private closestInRange() {
+  private closestInRange(player: Point) {
     let best: ObjectiveEntry | null = null;
     let bestDist = Infinity;
     for (const e of this.entries) {
-      if (e.done || !e.hack || !this.inRange(e)) continue;
-      const d = Phaser.Math.Distance.Between(this.player.x, this.player.y, e.def.x, e.def.y);
+      if (e.done || !e.hack || !this.inRange(player, e)) continue;
+      const d = dist(player, e.def);
       if (d < bestDist) {
         best = e;
         bestDist = d;
@@ -462,65 +538,60 @@ export class Objectives {
     e.done = true;
     e.server?.playHacked();
     e.server = null;
+    e.typist = null;
     e.dossier?.playCollected();
     e.dossier = null;
     e.cable?.playConnected();
+    e.carrier = null;
     // Taking the dossier from under his nose: if he's still alive he never gives up.
     if (e.goon?.active) e.goon.provoke();
     e.goon = null;
-    if (this.engaged === e) {
-      this.engaged = null;
-      this.player.typingLock = false;
-    }
+    for (const [p, engaged] of this.engaged) if (engaged === e) this.engaged.delete(p);
     if (this.isComplete) this.extraction = new ExtractionPoint(this.scene, this.exit.x, this.exit.y);
   }
 
-  private onKey(ev: KeyboardEvent) {
-    if (ev.repeat) return;
-    this.typeKey(ev.key);
+  private applyTyped(player: Player, t: TypedInput) {
+    if (t.kind === 'key') this.typeKey(t.value, player);
+    else if (t.kind === 'keypad') this.typeKeypad(t.value, player);
+    else this.typeWord(t.value, player);
   }
 
-  /** A key for whichever prompt takes input: a camera pole being typed at, or the engaged server. */
-  typeKey(key: string): KeyResult {
+  /** A key for whichever prompt `player` answers: a camera pole being typed at, or their server's prompt. Smack goes by interact. */
+  typeKey(key: string, player: Player = this.viewer): KeyResult {
     if (!this.acceptingInput()) return 'ignored';
-    const pole = this.typingPole;
+    const pole = this.typingPoleOf(player);
     if (pole) {
       const result = pole.hack.onKey(key);
       if (result === 'wrong') pole.pole.flashError();
       return result;
     }
-    const e = this.engaged;
-    if (!e?.server || !e.hack) return 'ignored';
-    if (e.hack.prompt?.kind === 'smack') {
-      if (key.toLowerCase() !== INTERACT_KEY) return 'ignored';
-      this.smack(e);
-      return 'ok';
-    }
+    const e = this.promptServerOf(player);
+    if (!e?.server || !e.hack || e.hack.prompt?.kind === 'smack') return 'ignored';
     const result = e.hack.onKey(key);
     if (result === 'wrong') e.server.flashError();
     return result;
   }
 
   /** Touch keypad: like typeKey, but the dots of an IP address fill in by themselves. */
-  typeKeypad(key: string): KeyResult {
-    const result = this.typeKey(key);
-    const p = this.engaged?.hack?.prompt;
-    if (result === 'ok' && p?.kind === 'ip') while (p.text[p.typed] === '.') this.typeKey('.');
+  typeKeypad(key: string, player: Player = this.viewer): KeyResult {
+    const result = this.typeKey(key, player);
+    const p = this.promptServerOf(player)?.hack?.prompt;
+    if (result === 'ok' && p?.kind === 'ip') while (p.text[p.typed] === '.') this.typeKey('.', player);
     return result;
   }
 
   /** A word tile tapped: added if it's the next word, otherwise nothing happens. */
-  typeWord(word: string): KeyResult {
+  typeWord(word: string, player: Player = this.viewer): KeyResult {
     if (!this.acceptingInput()) return 'ignored';
-    const pole = this.typingPole;
+    const pole = this.typingPoleOf(player);
     if (pole) return pole.hack.onWord(word);
-    return this.engaged?.hack?.onWord(word) ?? 'ignored';
+    return this.promptServerOf(player)?.hack?.onWord(word) ?? 'ignored';
   }
 
-  /** The prompt that takes input right now, for the touch panel. Null when nothing is being typed. */
+  /** The prompt the screen's own player answers right now, for the touch panel. Null when they have nothing to type. */
   get touchPrompt(): TouchPrompt | null {
     if (!this.acceptingInput()) return null;
-    const pole = this.typingPole;
+    const pole = this.typingPoleOf(this.viewer);
     if (pole) {
       const h = pole.hack;
       const pin = h.step === 'pin';
@@ -534,7 +605,7 @@ export class Objectives {
         pool: INJECT_WORDS,
       };
     }
-    const p = this.engaged?.hack?.prompt;
+    const p = this.promptServerOf(this.viewer)?.hack?.prompt;
     if (!p || p.kind === 'smack') return null;
     const keypad = p.kind === 'ip' || p.kind === 'pin';
     return {

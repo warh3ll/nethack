@@ -5,6 +5,8 @@ import { hint } from '../ui/touchMode';
 import type { TouchInteract, TouchTarget } from '../ui/TouchInteract';
 import { type City, type Point } from './City';
 import { distance, pickApart, serverSpots } from './CitySpots';
+import type { Actor } from './PlayerInput';
+import type { Player } from '../entities/Player';
 
 /**
  * Picks the ATM positions of one run: on the sidewalk against a building's south wall (the same spots servers use),
@@ -23,8 +25,11 @@ interface AtmState {
   /** Touch: holding the ATM itself counts as holding E. */
   touch: TouchTarget;
   phase: AtmPhase;
-  /** Decryption: how long E has been held (ms). */
+  /** Decryption: how long E has been held (ms), and by whom (the first player holding it). */
   holdMs: number;
+  holder: Player | null;
+  /** The player who finished the decryption: only they have to stay in the ring while it channels. */
+  channeler: Player | null;
   /** Channeling: time spent so far and time since the last credit (ms), and how many waves have been sent. */
   channelMs: number;
   creditMs: number;
@@ -34,28 +39,29 @@ interface AtmState {
 /**
  * The ATMs: hold E (or the ATM itself, on touch) in the ring to decrypt, then stay in the ring to channel credits while goons come.
  * Leaving the ring while channeling, or running the clock out, switches that ATM off for good.
+ * Co-op (GAME_DESIGN section 9b): any player can decrypt; whoever finishes it is the channeler, and only they must stay in the
+ * ring (the teammate is free to fight around it). Credits go to the team.
  * Time is fed in by the caller (game time, so it slows with the rest of the world while a hack prompt is typed).
  */
 export class Atms {
   private states: AtmState[];
-  private eKey: Phaser.Input.Keyboard.Key;
 
   constructor(
     scene: Phaser.Scene,
-    /** `stats.hackSpeedMult` speeds up the decrypt hold (cyberware). */
-    private player: { x: number; y: number; stats: { hackSpeedMult: number } },
+    /** The screen's own player: the touch targets and the hints are theirs. */
+    private viewer: Player,
     positions: Point[],
-    /** Asked each frame: false while the game is paused, a hack prompt takes the keys, and so on. */
+    /** Asked each frame: false while the game is paused, the screen's player is typing a prompt, and so on. Touch only. */
     private canInteract: () => boolean,
     private addCredits: (amount: number) => void,
     /** Sends a wave of hunters out of the spawn point closest to the ATM. */
     private summonWave: (x: number, y: number, enemies: string[]) => void,
     touch: TouchInteract,
   ) {
-    this.eKey = scene.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.E);
     this.states = positions.map((p) => {
-      const s: AtmState = { atm: new Atm(scene, p.x, p.y), touch: null!, phase: 'idle', holdMs: 0, channelMs: 0, creditMs: 0, wavesSent: 0 };
-      s.touch = touch.hold(s.atm.x, s.atm.y, () => s.phase === 'idle' && this.canInteract() && distance(this.player, s.atm) <= ATMS.radius);
+      const s: AtmState = { atm: new Atm(scene, p.x, p.y), touch: null!, phase: 'idle', holdMs: 0, holder: null, channeler: null, channelMs: 0, creditMs: 0, wavesSent: 0 };
+      // Holding the ATM counts as holding E (see LocalControls).
+      s.touch = touch.hold(s.atm.x, s.atm.y, () => s.phase === 'idle' && this.canInteract() && distance(this.viewer, s.atm) <= ATMS.radius);
       return s;
     });
   }
@@ -65,9 +71,9 @@ export class Atms {
     return this.states.filter((s) => s.phase !== 'offline').map((s) => s.atm);
   }
 
-  /** True while a decryption is in progress (E held on an ATM). */
-  get decrypting() {
-    return this.states.some((s) => s.phase === 'idle' && s.holdMs > 0);
+  /** True while `player` is decrypting an ATM (holding E on it). A level-up waits for that. */
+  decryptingBy(player: Player) {
+    return this.states.some((s) => s.phase === 'idle' && s.holdMs > 0 && s.holder === player);
   }
 
   /** Where the ATMs are (for keeping other things clear of them). */
@@ -75,31 +81,43 @@ export class Atms {
     return this.states.map((s) => s.atm);
   }
 
-  /** Taking damage restarts a decryption. A channel in progress is not affected. */
-  onPlayerHit() {
-    for (const s of this.states) if (s.phase === 'idle') s.holdMs = 0;
-  }
-
-  update(deltaMs: number) {
-    const keyHeld = this.eKey.isDown && this.canInteract();
+  /** Taking damage restarts the decryption that player is holding. A channel in progress is not affected. */
+  onPlayerHit(player: Player) {
     for (const s of this.states) {
-      const inRange = distance(this.player, s.atm) <= ATMS.radius;
-      switch (s.phase) {
-        case 'idle':
-          this.decrypt(s, deltaMs, (keyHeld || s.touch.held) && inRange);
-          break;
-        case 'channeling':
-          this.channel(s, deltaMs, inRange);
-          break;
-      }
-      this.render(s, inRange);
+      if (s.phase !== 'idle' || s.holder !== player) continue;
+      s.holdMs = 0;
+      s.holder = null;
     }
   }
 
-  private decrypt(s: AtmState, deltaMs: number, holding: boolean) {
-    s.holdMs = holding ? s.holdMs + deltaMs * this.player.stats.hackSpeedMult : 0;
+  /** `actors`: the players still standing, with this frame's commands. */
+  update(deltaMs: number, actors: Actor[]) {
+    for (const s of this.states) {
+      const inRing = (p: Point) => distance(p, s.atm) <= ATMS.radius;
+      switch (s.phase) {
+        case 'idle':
+          this.decrypt(s, deltaMs, actors.filter((a) => a.cmd.interactHeld && inRing(a.player)).map((a) => a.player));
+          break;
+        case 'channeling':
+          this.channel(s, deltaMs, !!s.channeler && actors.some((a) => a.player === s.channeler) && inRing(s.channeler));
+          break;
+      }
+      this.render(s, inRing(this.viewer));
+    }
+  }
+
+  /** `holding`: the players holding E in the ring. The first one keeps the hold (and the hit rule); a switch carries on. */
+  private decrypt(s: AtmState, deltaMs: number, holding: Player[]) {
+    if (!s.holder || !holding.includes(s.holder)) s.holder = holding[0] ?? null;
+    if (!s.holder) {
+      s.holdMs = 0;
+      return;
+    }
+    s.holdMs += deltaMs * s.holder.stats.hackSpeedMult;
     if (s.holdMs < ATMS.decryptMs) return;
     s.phase = 'channeling';
+    s.channeler = s.holder;
+    s.holder = null;
     s.holdMs = 0;
   }
 
@@ -128,6 +146,10 @@ export class Atms {
   private render(s: AtmState, inRange: boolean) {
     const { phase } = s;
     if (phase === 'offline') return s.atm.render(phase, 0, 'OFFLINE', false);
+    if (phase === 'channeling' && s.channeler !== this.viewer) {
+      const left = Math.max(0, ATMS.channelMs - s.channelMs);
+      return s.atm.render(phase, left / ATMS.channelMs, `TEAMMATE CHANNELING  ${Math.ceil(left / 1000)}s`, true);
+    }
     if (phase === 'channeling') {
       const left = Math.max(0, ATMS.channelMs - s.channelMs);
       return s.atm.render(phase, left / ATMS.channelMs, `CHANNELING FUNDS  ${Math.ceil(left / 1000)}s  STAY IN THE RING`, true);

@@ -233,10 +233,13 @@ Two players play one run together online. Solo play keeps every rule above; the 
 - **Splitting up (decided):** allowed freely, anywhere on the map. The compass points each player to their own closest objective.
 - **Spawning (decided):** enemies spawn around each player using the normal rules (active ranges, top-up density, quiet zones, hordes). Where the players are together, the swarm is **somewhat bigger** than solo: spawn rate, top-up density, horde size and the enemy cap get a multiplier for the second player (a placeholder like x1.5, in `balance.ts`), but it never doubles. Enemies far from **both** players are removed.
 - **Shared run:** objectives, factories, ATMs, camera poles and the minimap are shared: a camera pole hacked by one player gives both players the minimap.
+- **Hack server (decided):** the hack fills while **either** player is in range. Each prompt goes to whoever is **closest** to the server when it pops up, and only they answer it; the other guards. If that player leaves range, the prompt passes to the teammate if they are in range. Damage to a player at the server halts it as in solo.
+- **Connect servers (decided):** whoever grabs the cable carries it, and **only the carrier** can attach or drop it; the teammate guards. Damage to the carrier resets the attach. A carrier who goes down drops the cable _(my call)_.
+- **ATMs (decided):** either player can decrypt. Whoever finishes the decryption is the **channeler**: only they must stay in the ring, and the teammate is free to fight around it. Damage restarts the decryption only for the player holding it.
+- **Camera poles (decided):** any player in range can do any step: one can hold the worm, the other type the PIN. Typed steps go to the closest player in range, like a server's prompts.
+- **Dossier and caches:** whoever walks onto the dossier takes it. Either player can open a cache.
 - **Extraction (decided):** every player who isn't down must be inside the exit ring for the countdown.
 - **Still open (TBD):**
-  - Hacks: can either player type the prompts, and does a hack count as "in range" with only the teammate near the server?
-  - Connect servers: can only the player carrying the cable attach it?
   - Disconnects: if the guest leaves, the host plays on solo. If the host leaves, the run ends for the guest. Should the guest keep that run's credits (it isn't their fault) or forfeit them, as when quitting?
   - Does the level-up picker give any protection while open (the run keeps going)?
 

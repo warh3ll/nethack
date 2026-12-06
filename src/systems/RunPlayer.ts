@@ -8,7 +8,7 @@ import type { SynapticOverload } from '../entities/SynapticOverload';
 import type { Virus } from '../entities/Virus';
 import type { Weapon } from '../entities/Weapon';
 import type { Discharge } from './Discharge';
-import type { KeyboardInput } from './PlayerInput';
+import { idleCommands, type PlayerCommands, type PlayerControls } from './PlayerInput';
 import type { Progression } from './Progression';
 
 /** The runtime object of one damage skill. */
@@ -29,13 +29,15 @@ export class RunPlayer {
   kills = 0;
   /** Game time of this player's next swarm spawn: every player has their own stream. */
   nextSpawnAt = 0;
+  /** This frame's commands, read once at the start of the frame. */
+  cmd: PlayerCommands = idleCommands();
 
   constructor(
     readonly player: Player,
     readonly progression: Progression,
     readonly matrixFx: DefensiveMatrixFx,
-    /** Where this player's movement comes from. */
-    readonly input: KeyboardInput,
+    /** Where this player's commands come from: this screen's keyboard and touch, the dev second player, later the network. */
+    readonly controls: PlayerControls,
   ) {}
 
   get index() {

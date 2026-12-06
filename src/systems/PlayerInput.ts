@@ -1,50 +1,150 @@
 import Phaser from 'phaser';
-
-/** What a player's character is told to do this frame, wherever it comes from (keyboard, touch, and later the network). */
-export interface PlayerInput {
-  /** Wanted direction, length 0..1 (the touch stick can be part-way). */
-  move: Phaser.Math.Vector2;
-  /** True on the frame a dash is asked for. */
-  dash: boolean;
-}
-
-type KeyName = 'up' | 'down' | 'left' | 'right' | 'dash';
-/** Extra movement keys that are letters, so a hack prompt that wants typing can switch them off. */
-type LetterName = 'w' | 'a' | 's' | 'd';
+import type { Player } from '../entities/Player';
+import type { TouchInteract } from '../ui/TouchInteract';
 
 /**
- * Movement from the keyboard (and the touch stick). The main layout is arrows + WASD + Space.
- * The `dev2` layout (IJKL + U) drives the dev-only local second player.
+ * One piece of typed input for a hack prompt: a key from the keyboard (KeyboardEvent.key), a key from the touch
+ * keypad (IP dots fill in by themselves), or a word tile picked on touch.
  */
-export class KeyboardInput {
-  private keys: Record<KeyName, Phaser.Input.Keyboard.Key>;
-  private letters: Record<LetterName, Phaser.Input.Keyboard.Key> | null;
+export interface TypedInput {
+  kind: 'key' | 'keypad' | 'word';
+  value: string;
+}
 
-  constructor(scene: Phaser.Scene, layout: 'main' | 'dev2' = 'main') {
+/**
+ * What one player tells their character to do this frame, wherever it comes from (keyboard, touch, the dev second
+ * player, and later the network). Plain data, so it can be sent as it is.
+ */
+export interface PlayerCommands {
+  /** Wanted direction, length 0..1 (the touch stick can be part-way). */
+  move: { x: number; y: number };
+  /** True on the frame a dash is asked for. */
+  dash: boolean;
+  /** The interact key (E) went down since the last frame, or an object was tapped. */
+  interact: boolean;
+  /** The interact key is down, or an object is being held. */
+  interactHeld: boolean;
+  /** Typed input since the last frame, oldest first. */
+  typed: TypedInput[];
+}
+
+/** A player still standing, with this frame's commands: what the objectives, ATMs and caches act on. */
+export interface Actor {
+  player: Player;
+  cmd: PlayerCommands;
+}
+
+/** Where a player's commands come from. Read once per frame. */
+export interface PlayerControls {
+  /**
+   * `typing`: a hack prompt wants this player's letters, so WASD doesn't move them and E is a letter, not interact
+   * (the arrow keys still move). `stick`: the touch joystick, used when no movement key is held.
+   */
+  read(typing: boolean, stick?: Phaser.Math.Vector2): PlayerCommands;
+  /** An object was tapped (touch): counts as pressing interact on the next read. */
+  pressInteract(): void;
+}
+
+/** Nothing pressed: for a player whose input isn't read this frame. */
+export function idleCommands(): PlayerCommands {
+  return { move: { x: 0, y: 0 }, dash: false, interact: false, interactHeld: false, typed: [] };
+}
+
+/**
+ * The screen's own player: arrows + WASD to move, Space to dash, E to interact, typed keys for hack prompts, plus the
+ * touch stick and taps and holds on objects. Keys typed while `accepting()` is false (paused, level-up picker) are dropped.
+ */
+export class LocalControls implements PlayerControls {
+  private keys: Record<'up' | 'down' | 'left' | 'right' | 'w' | 'a' | 's' | 'd' | 'space' | 'e', Phaser.Input.Keyboard.Key>;
+  private typed: TypedInput[] = [];
+  private tapped = false;
+
+  constructor(
+    scene: Phaser.Scene,
+    private touch: TouchInteract,
+    private accepting: () => boolean,
+  ) {
     const kb = scene.input.keyboard!;
-    if (layout === 'main') {
-      this.keys = kb.addKeys({ up: 'UP', down: 'DOWN', left: 'LEFT', right: 'RIGHT', dash: 'SPACE' }) as KeyboardInput['keys'];
-      this.letters = kb.addKeys('w,a,s,d') as Record<LetterName, Phaser.Input.Keyboard.Key>;
-    } else {
-      this.keys = kb.addKeys({ up: 'I', down: 'K', left: 'J', right: 'L', dash: 'U' }) as KeyboardInput['keys'];
-      this.letters = null;
-    }
+    // E is not captured, so the browser keeps its shortcuts.
+    this.keys = { ...(kb.addKeys('up,down,left,right,w,a,s,d,space') as object), e: kb.addKey(Phaser.Input.Keyboard.KeyCodes.E, false) } as LocalControls['keys'];
+    // Typed keys and E presses come from the key events, so a tap shorter than a frame still counts.
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.repeat || !this.accepting()) return;
+      this.typed.push({ kind: 'key', value: ev.key });
+      if (ev.key === 'e' || ev.key === 'E') this.tapped = true;
+    };
+    kb.on('keydown', onKey);
+    scene.events.once('shutdown', () => scene.input.keyboard?.off('keydown', onKey));
   }
 
-  /**
-   * `typing`: a hack prompt wants the letters, so WASD doesn't move (the arrow keys still do).
-   * `stick` (touch joystick) is used when no movement key is held.
-   */
-  read(typing = false, stick?: Phaser.Math.Vector2): PlayerInput {
+  pressInteract() {
+    this.tapped = true;
+  }
+
+  read(typing: boolean, stick?: Phaser.Math.Vector2): PlayerCommands {
     const k = this.keys;
-    const l = typing ? null : this.letters;
+    const letters = !typing;
     const dir = new Phaser.Math.Vector2(
-      (k.right.isDown || l?.d.isDown ? 1 : 0) - (k.left.isDown || l?.a.isDown ? 1 : 0),
-      (k.down.isDown || l?.s.isDown ? 1 : 0) - (k.up.isDown || l?.w.isDown ? 1 : 0),
+      (k.right.isDown || (letters && k.d.isDown) ? 1 : 0) - (k.left.isDown || (letters && k.a.isDown) ? 1 : 0),
+      (k.down.isDown || (letters && k.s.isDown) ? 1 : 0) - (k.up.isDown || (letters && k.w.isDown) ? 1 : 0),
     );
     // Normalize so diagonals aren't faster.
     if (dir.lengthSq() > 0) dir.normalize();
     else if (stick) dir.copy(stick).limit(1);
-    return { move: dir, dash: Phaser.Input.Keyboard.JustDown(k.dash) };
+    const cmd: PlayerCommands = {
+      move: { x: dir.x, y: dir.y },
+      dash: Phaser.Input.Keyboard.JustDown(k.space),
+      // While a prompt takes the letters, E is one of them.
+      interact: this.tapped && !typing,
+      interactHeld: (k.e.isDown || this.touch.anyHeld) && !typing,
+      typed: this.typed,
+    };
+    this.typed = [];
+    this.tapped = false;
+    return cmd;
+  }
+}
+
+/**
+ * Dev builds only: the local second player (?p2), on IJKL to move, U to dash and O to interact. Typing is fed in by a
+ * test script through `typeInput` (window.game in the console), since the keyboard's letters belong to player 1.
+ */
+export class DevSecondControls implements PlayerControls {
+  private keys: Record<'up' | 'down' | 'left' | 'right' | 'dash' | 'interact', Phaser.Input.Keyboard.Key>;
+  private typed: TypedInput[] = [];
+  private tapped = false;
+
+  constructor(scene: Phaser.Scene) {
+    const kb = scene.input.keyboard!;
+    this.keys = kb.addKeys({ up: 'I', down: 'K', left: 'J', right: 'L', dash: 'U', interact: 'O' }) as DevSecondControls['keys'];
+    const onKey = (ev: KeyboardEvent) => {
+      if (!ev.repeat && (ev.key === 'o' || ev.key === 'O')) this.tapped = true;
+    };
+    kb.on('keydown', onKey);
+    scene.events.once('shutdown', () => scene.input.keyboard?.off('keydown', onKey));
+  }
+
+  typeInput(input: TypedInput) {
+    this.typed.push(input);
+  }
+
+  pressInteract() {
+    this.tapped = true;
+  }
+
+  read(typing: boolean): PlayerCommands {
+    const k = this.keys;
+    const dir = new Phaser.Math.Vector2((k.right.isDown ? 1 : 0) - (k.left.isDown ? 1 : 0), (k.down.isDown ? 1 : 0) - (k.up.isDown ? 1 : 0));
+    if (dir.lengthSq() > 0) dir.normalize();
+    const cmd: PlayerCommands = {
+      move: { x: dir.x, y: dir.y },
+      dash: Phaser.Input.Keyboard.JustDown(k.dash),
+      interact: this.tapped && !typing,
+      interactHeld: k.interact.isDown && !typing,
+      typed: this.typed,
+    };
+    this.typed = [];
+    this.tapped = false;
+    return cmd;
   }
 }

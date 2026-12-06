@@ -50,7 +50,7 @@ import { TouchPromptPanel } from '../ui/TouchPromptPanel';
 import { watchTouchMode } from '../ui/touchMode';
 import { CYBERWARE, CYBER_FX } from '../data/cyberware';
 import { Discharge } from '../systems/Discharge';
-import { KeyboardInput } from '../systems/PlayerInput';
+import { DevSecondControls, LocalControls, type Actor } from '../systems/PlayerInput';
 import { RunPlayer, type Skill } from '../systems/RunPlayer';
 import { canFullscreen, toggleFullscreen } from '../ui/fullscreen';
 
@@ -185,14 +185,12 @@ export class GameScene extends Phaser.Scene {
     watchTouchMode(this);
     this.touch = new TouchInteract(this);
     this.cacheTouch.clear();
-    for (const c of this.caches) this.cacheTouch.set(c, this.touch.tap(c.x, c.y, () => this.reachableCache() === c, () => this.openCache(c)));
+    // Tapping a cache is interact for this screen's player; E comes in through each player's commands (see update).
+    for (const c of this.caches) this.cacheTouch.set(c, this.touch.tap(c.x, c.y, () => this.reachableCache(this.player) === c, () => this.me.controls.pressInteract()));
 
-    this.input.keyboard!.on('keydown-E', this.onOpenKey, this);
-    this.events.once('shutdown', () => this.input.keyboard?.off('keydown-E', this.onOpenKey, this));
-
-    // Dev builds only: ?p2 in the URL adds a local second player (IJKL to move, U to dash) to test co-op rules with.
+    // Dev builds only: ?p2 in the URL adds a local second player (IJKL to move, U to dash, O to interact) to test co-op rules with.
     const devSecondPlayer = import.meta.env.DEV && new URLSearchParams(window.location.search).has('p2');
-    this.players = [this.createRunPlayer(0, city.start.x, city.start.y, 'main')];
+    this.players = [this.createRunPlayer(0, city.start.x, city.start.y, 'local')];
     if (devSecondPlayer) this.players.push(this.createRunPlayer(1, city.start.x + 60, city.start.y, 'dev2'));
     this.me = this.players[0];
     this.shadows = new Shadows(this, this.players.map((p) => p.player), this.enemies);
@@ -216,7 +214,7 @@ export class GameScene extends Phaser.Scene {
         if (enemy.contactDamage <= 0 || enemy.hijacked) return; // outposts and hijacked enemies don't hurt on touch
         const hit = rp.player.takeDamage(enemy.contactDamage, this.gameTime);
         if (!hit) return;
-        if (hit === 'damaged' && rp === this.me) this.onPlayerHurt();
+        if (hit === 'damaged') this.onPlayerHurt(rp);
         // Defensive Matrix: the enemy whose touch landed takes damage back, blocked or not.
         const back = rp.stats.retaliationDamage;
         if (back <= 0) return;
@@ -232,7 +230,7 @@ export class GameScene extends Phaser.Scene {
         if (turned) this.ricochet(bullet, rp); // reads the bullet's velocity, so before kill() stops it
         bullet.kill();
         if (turned) return;
-        if (rp.player.takeDamage(bullet.damage, this.gameTime) === 'damaged' && rp === this.me) this.onPlayerHurt();
+        if (rp.player.takeDamage(bullet.damage, this.gameTime) === 'damaged') this.onPlayerHurt(rp);
       });
     }
 
@@ -314,6 +312,7 @@ export class GameScene extends Phaser.Scene {
         return enemy;
       },
       this.touch,
+      () => this.me.controls.pressInteract(),
     );
     this.promptPanel = new TouchPromptPanel(this, this.objectives);
     const spawnPoints = pickSpawnPoints(city, [...objectivePoints(objectiveDefs), ...this.caches, city.exit]);
@@ -342,7 +341,7 @@ export class GameScene extends Phaser.Scene {
       this,
       this.player,
       pickAtmPositions(city, [...objectivePoints(objectiveDefs), ...this.caches, ...this.objectives.poles.map((p) => p.pole), city.start, city.exit], spawnPoints),
-      () => !this.gameOver && !this.paused && !this.levelingUp && !this.player.isDead && !this.objectives.typing,
+      () => !this.gameOver && !this.paused && !this.levelingUp && !this.player.isDead && !this.objectives.typingFor(this.player),
       (amount) => (this.credits += amount),
       (x, y, enemies) => {
         const point = this.spawner.nearest(x, y);
@@ -377,7 +376,7 @@ export class GameScene extends Phaser.Scene {
     this.input.keyboard!.on('keydown-ESC', this.togglePause, this);
     // P is a letter too: while a hack prompt is taking typed input it must not pause.
     this.input.keyboard!.on('keydown-P', () => {
-      if (!this.objectives.typing) this.togglePause();
+      if (!this.objectives.typingFor(this.player)) this.togglePause();
     });
     this.input.keyboard!.on('keydown-Q', () => {
       if (this.paused) this.setConfirmingQuit(true);
@@ -395,7 +394,10 @@ export class GameScene extends Phaser.Scene {
     this.pauseButton = this.createPauseButton();
 
     this.joystick = new TouchJoystick(this, () => !this.gameOver && !this.paused && !this.levelingUp);
-    this.joystick.onDoubleTap = () => this.objectives.onDoubleTap();
+    // A double tap on open ground drops a cable being carried (like E away from the target server).
+    this.joystick.onDoubleTap = () => {
+      if (this.objectives.carrying(this.player)) this.me.controls.pressInteract();
+    };
 
     this.scale.on('resize', this.onResize, this);
     this.events.once('shutdown', () => this.scale.off('resize', this.onResize, this));
@@ -405,7 +407,7 @@ export class GameScene extends Phaser.Scene {
     if (this.gameOver || this.paused || this.levelingUp || this.dying) return;
 
     // Slow motion while typing a hack prompt: the world runs on scaled time, the hack on real time.
-    const scale = this.objectives.typing ? HACK.typingTimeScale : 1;
+    const scale = this.objectives.typingFor(this.player) ? HACK.typingTimeScale : 1;
     this.applyTimeScale(scale);
     const gameDelta = delta * scale;
     this.gameTime += gameDelta;
@@ -413,19 +415,21 @@ export class GameScene extends Phaser.Scene {
     this.elapsedMs += gameDelta;
     this.touch.update();
     for (const rp of this.players) {
-      // Only this screen's player gets the touch stick, and only they can be typing a hack prompt.
-      const local = rp === this.me;
-      rp.player.update(rp.input.read(local && rp.player.typingLock, local ? this.joystick.vector : undefined), gameDelta);
+      // Each player's commands are read once per frame; only this screen's player has the touch stick.
+      rp.cmd = rp.controls.read(rp.player.typingLock, rp === this.me ? this.joystick.vector : undefined);
+      rp.player.update(rp.cmd, gameDelta);
       if (!rp.alive) continue;
       for (const w of rp.weapons) w.update(this.gameTime);
       rp.discharge?.update(this.gameTime);
       rp.slowRing?.setPosition(rp.player.x, rp.player.y);
     }
     this.runStats.trackPosition(this.player.x, this.player.y);
-    this.objectives.update(delta);
+    const actors: Actor[] = this.alivePlayers().map((rp) => ({ player: rp.player, cmd: rp.cmd }));
+    this.openCaches(actors);
+    this.objectives.update(delta, actors);
     this.promptPanel.update(this.objectives.touchPrompt);
     this.shiftCamera(delta);
-    this.atms.update(gameDelta);
+    this.atms.update(gameDelta, actors);
     this.tryStartLevelUp();
     this.spawnEnemies(this.gameTime);
     this.startHordes();
@@ -521,10 +525,10 @@ export class GameScene extends Phaser.Scene {
     off.set(off.x + (target.x - off.x) * k, off.y + (target.y - off.y) * k);
   }
 
-  /** Real damage (not a blocked hit) interrupts whatever the player is doing with E. */
-  private onPlayerHurt() {
-    this.objectives.onPlayerHit();
-    this.atms.onPlayerHit();
+  /** Real damage (not a blocked hit) interrupts whatever that player is doing with E. */
+  private onPlayerHurt(rp: RunPlayer) {
+    this.objectives.onPlayerHit(rp.player);
+    this.atms.onPlayerHit(rp.player);
   }
 
   /** Freezes the world, lets the death animation play out, then shows the results. */
@@ -537,23 +541,29 @@ export class GameScene extends Phaser.Scene {
     this.time.delayedCall(this.player.deathDurationMs, () => this.endRun());
   }
 
-  /** The cache within reach, if any. Not while typing a hack prompt (the E would be text) or during a modal. */
-  private reachableCache(): DataCache | null {
-    if (this.gameOver || this.paused || this.levelingUp || this.player.isDead || this.objectives.typing) return null;
-    return this.caches.find((c) => c.isNear(this.player.x, this.player.y)) ?? null;
+  /** The cache within reach of `player`, if any. Not while they type a hack prompt (the E would be text) or during a modal. */
+  private reachableCache(player: Player): DataCache | null {
+    if (this.gameOver || this.paused || this.levelingUp || player.isDead || this.objectives.typingFor(player)) return null;
+    return this.caches.find((c) => c.isNear(player.x, player.y)) ?? null;
+  }
+
+  /** Interact next to a cache opens it, whoever pressed it. */
+  private openCaches(actors: Actor[]) {
+    for (const a of actors) {
+      const c = a.cmd.interact ? this.reachableCache(a.player) : null;
+      if (c) return this.openCache(c);
+    }
   }
 
   private updateCachePrompts() {
-    const reach = this.reachableCache();
+    const reach = this.reachableCache(this.player);
     for (const c of this.caches) c.showPrompt(c === reach, () => this.openCache(c));
   }
 
-  private onOpenKey() {
-    const c = this.reachableCache();
-    if (c) this.openCache(c);
-  }
-
-  /** Shows the cache's contents. The cache leaves the map whether the player takes or discards them. */
+  /**
+   * Shows the cache's contents to this screen's player, whoever opened it. The cache leaves the map whether they take or
+   * discard them. Each player getting their own roll and choice comes with co-op step 7 (docs/PLAN.md).
+   */
   private openCache(cache: DataCache) {
     if (this.levelingUp || this.gameOver || this.paused) return;
     this.levelingUp = true; // same freeze as the level-up picker
@@ -622,7 +632,7 @@ export class GameScene extends Phaser.Scene {
   /** Opens the picker for queued level-ups, but never in the middle of a hack input or an E hold: it waits until the player is done. */
   private tryStartLevelUp() {
     if (this.levelingUp || this.pendingLevelUps <= 0) return; // already showing the picker; extra levels queue up
-    if (this.objectives.busy || this.atms.decrypting) return;
+    if (this.objectives.busyFor(this.player) || this.atms.decryptingBy(this.player)) return;
     this.levelingUp = true;
     this.joystick.release();
     this.physics.pause();
@@ -678,11 +688,13 @@ export class GameScene extends Phaser.Scene {
    * One player in the run, with their own level, skills and installed cyberware. Index 0 is the host (or the only player).
    * Made after the enemy and bullet pools and the navigation exist, since their skills use them.
    */
-  private createRunPlayer(index: number, x: number, y: number, keys: 'main' | 'dev2'): RunPlayer {
+  private createRunPlayer(index: number, x: number, y: number, controls: 'local' | 'dev2'): RunPlayer {
     const progression = new Progression(STARTING_SKILL, account.installed);
     const player = new Player(this, x, y, progression.stats, index);
     if (index > 0) player.setTint(COOP.teammateTint).setTintMode(Phaser.TintModes.MULTIPLY);
-    const rp = new RunPlayer(player, progression, new DefensiveMatrixFx(this, player), new KeyboardInput(this, keys));
+    const input =
+      controls === 'local' ? new LocalControls(this, this.touch, () => !this.gameOver && !this.paused && !this.levelingUp) : new DevSecondControls(this);
+    const rp = new RunPlayer(player, progression, new DefensiveMatrixFx(this, player), input);
     rp.weapons = [this.createWeapon(STARTING_SKILL, rp)];
     // Cyberware that acts on its own; the stat pieces live in Progression.
     const s = progression.stats;
@@ -762,7 +774,7 @@ export class GameScene extends Phaser.Scene {
       // Hacking draws enemies in a bit faster; every factory destroyed slows the whole map down.
       // Counted from when this spawn was due (not from this frame), so frame timing doesn't slow the rate down; after a long gap it restarts from now.
       const due = time - rp.nextSpawnAt < 1000 ? rp.nextSpawnAt : time;
-      const hacking = rp === this.me && this.objectives.hacking;
+      const hacking = this.objectives.isHacking(rp.player);
       rp.nextSpawnAt = due + (interval * (hacking ? HACK.spawnIntervalMultiplier : 1)) / this.factories.rateFactor;
 
       // Enemies behind a flashing door count towards the cap already.

@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 import { DASH, PLAYER } from '../data/balance';
 import { FRAME, dirFromAngle, playerAnimKey, type Dir8, type PlayerState } from '../data/playerAnims';
 import { lit } from '../systems/Lighting';
-import type { PlayerInput } from '../systems/PlayerInput';
+import type { PlayerCommands } from '../systems/PlayerInput';
 import type { PlayerStats } from '../systems/Progression';
 
 /** Scene event fired when a player actually gains HP: (amount, sourceId, playerIndex). */
@@ -23,7 +23,7 @@ export interface SkillOwner {
 
 export class Player extends Phaser.Physics.Arcade.Sprite {
   hp: number;
-  /** True while a hack prompt wants typing: the WASD letters don't move this player then (see KeyboardInput); the arrow keys still do. */
+  /** True while a hack prompt wants this player's typing: WASD doesn't move them then and E is a letter (see PlayerControls). Set by Objectives. */
   typingLock = false;
   /** Hits the shield can absorb right now (Defensive Matrix). */
   shieldCharges = 0;
@@ -78,8 +78,8 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     return 1 - this.dashCooldownMs / DASH.cooldownMs;
   }
 
-  /** `input` is this frame's movement and dash (none while dead or frozen). */
-  update(input?: PlayerInput, deltaMs = 0) {
+  /** `input` is this frame's commands; only movement and dash matter here (none while dead or frozen). */
+  update(input?: PlayerCommands, deltaMs = 0) {
     if (this.isDead) {
       this.setVelocity(0, 0);
       this.playDeath();
@@ -89,7 +89,7 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     this.updateShield(deltaMs);
     this.dashCooldownMs = Math.max(0, this.dashCooldownMs - deltaMs);
     this.dashSafeMs = Math.max(0, this.dashSafeMs - deltaMs);
-    const dir = input ? input.move.clone().limit(1) : new Phaser.Math.Vector2();
+    const dir = input ? new Phaser.Math.Vector2(input.move.x, input.move.y).limit(1) : new Phaser.Math.Vector2();
     if (this.dashMs <= 0 && this.dashCooldownMs <= 0 && input?.dash && dir.lengthSq() > 0) {
       // Snap to one of the 8 directions (the stick can point anywhere).
       const a = Math.round(dir.angle() / (Math.PI / 4)) * (Math.PI / 4);
