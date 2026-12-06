@@ -96,6 +96,10 @@ export const COOP = {
   teammateTint: 0xff9ae6,
   /** Compass needle pointing at the teammate while they are off screen. */
   teammateNeedleColor: 0xff7ad9,
+  /** How often the host sends the world's state to the guest. More is smoother but costs bandwidth. */
+  snapshotsPerSecond: 20,
+  /** The guest shows the world this far in the past, so there is always a newer update to move things towards. */
+  interpolationDelayMs: 100,
 }
 
 /** The map is a square centred on (0, 0). Straight edge to edge takes size / PLAYER.moveSpeed seconds (51 s); streets add about 30%. */

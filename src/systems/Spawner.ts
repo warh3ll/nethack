@@ -26,6 +26,8 @@ interface Pending {
 export class Spawner {
   private pending: Pending[] = [];
   private flashes: Phaser.GameObjects.Graphics;
+  /** Game time of the last update. */
+  private now = 0;
 
   constructor(
     scene: Phaser.Scene,
@@ -178,8 +180,8 @@ export class Spawner {
   }
 
   update(now: number) {
-    const s = SPAWN_POINTS;
     const t = CITY.tileSize;
+    this.now = now;
     this.flashes.clear();
     this.pending = this.pending.filter((q) => {
       const factory = q.point.kind === 'factory';
@@ -192,14 +194,34 @@ export class Spawner {
         });
         return false;
       }
-      // Pulses faster as the moment comes closer.
-      const progress = (now - q.startedAt) / (q.spawnAt - q.startedAt);
-      const alpha = 0.3 + 0.6 * Math.abs(Math.sin(progress * progress * Math.PI * (factory ? 8 : 4)));
-      const w = factory ? t * 3 : t;
-      this.flashes.fillStyle(factory ? s.factoryFlashColor : s.exitFlashColor, alpha);
-      this.flashes.fillRect(q.point.door.x - w / 2, q.point.door.y - t / 2, w, t);
+      this.drawFlash(q.point, (now - q.startedAt) / (q.spawnAt - q.startedAt));
       return true;
     });
+  }
+
+  /** A door flashing before enemies come out; `progress` 0..1. Pulses faster as the moment comes closer. */
+  private drawFlash(point: SpawnPoint, progress: number) {
+    const s = SPAWN_POINTS;
+    const t = CITY.tileSize;
+    const factory = point.kind === 'factory';
+    const alpha = 0.3 + 0.6 * Math.abs(Math.sin(progress * progress * Math.PI * (factory ? 8 : 4)));
+    const w = factory ? t * 3 : t;
+    this.flashes.fillStyle(factory ? s.factoryFlashColor : s.exitFlashColor, alpha);
+    this.flashes.fillRect(point.door.x - w / 2, point.door.y - t / 2, w, t);
+  }
+
+  /** Co-op: the doors flashing now, as spawn point index (in `all`), progress and flash length, one after another. */
+  netState(all: SpawnPoint[]): number[] {
+    return this.pending.flatMap((q) => [all.indexOf(q.point), (this.now - q.startedAt) / (q.spawnAt - q.startedAt), q.spawnAt - q.startedAt]);
+  }
+
+  /** Co-op guest: draws the flashes the host reports, carried on by `ageMs` since that report. */
+  drawRemote(flashes: number[], all: SpawnPoint[], ageMs: number) {
+    this.flashes.clear();
+    for (let i = 0; i + 2 < flashes.length; i += 3) {
+      const point = all[flashes[i]];
+      if (point) this.drawFlash(point, Math.min(1, flashes[i + 1] + ageMs / flashes[i + 2]));
+    }
   }
 }
 

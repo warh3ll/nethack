@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 import { DASH, PLAYER } from '../data/balance';
 import { FRAME, dirFromAngle, playerAnimKey, type Dir8, type PlayerState } from '../data/playerAnims';
 import { lit } from '../systems/Lighting';
+import { emitFx, type PlayerNet } from '../net/protocol';
 import type { PlayerCommands } from '../systems/PlayerInput';
 import type { PlayerStats } from '../systems/Progression';
 
@@ -25,6 +26,11 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
   hp: number;
   /** True while a hack prompt wants this player's typing: WASD doesn't move them then and E is a letter (see PlayerControls). Set by Objectives. */
   typingLock = false;
+  /**
+   * Co-op guest: HP and shield come from the host, so this character doesn't regenerate, recharge or take hits by
+   * itself. Its movement (and dash) is still its own when it is the guest's character.
+   */
+  mirrored = false;
   /** Hits the shield can absorb right now (Defensive Matrix). */
   shieldCharges = 0;
   /** The stat as last seen, to notice the shield growing. */
@@ -85,8 +91,10 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
       this.playDeath();
       return;
     }
-    this.regenerate(deltaMs);
-    this.updateShield(deltaMs);
+    if (!this.mirrored) {
+      this.regenerate(deltaMs);
+      this.updateShield(deltaMs);
+    }
     this.dashCooldownMs = Math.max(0, this.dashCooldownMs - deltaMs);
     this.dashSafeMs = Math.max(0, this.dashSafeMs - deltaMs);
     const dir = input ? new Phaser.Math.Vector2(input.move.x, input.move.y).limit(1) : new Phaser.Math.Vector2();
@@ -117,6 +125,28 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     else if (moving) this.facing = dirFromAngle(dir.angle());
     const state: PlayerState = shooting ? (moving ? 'runshoot' : 'shooting') : moving ? 'run' : 'idle';
     this.play(playerAnimKey(state, this.facing), true);
+  }
+
+  /** The animation playing now (sent to the guest so the host's character looks the same there). */
+  get animKey() {
+    return this.anims.currentAnim?.key ?? 'player-idle-down';
+  }
+
+  get dashing() {
+    return this.dashMs > 0;
+  }
+
+  /**
+   * Co-op guest: the teammate's character, drawn from the host's updates (`s` already smoothed by the caller):
+   * position, HP, shield, animation and the dash trail. Nothing about it is simulated here.
+   */
+  applyRemote(s: PlayerNet, deltaMs: number) {
+    this.setPosition(s.x, s.y);
+    this.hp = s.hp;
+    this.shieldCharges = s.shield;
+    if (this.anims.currentAnim?.key !== s.anim) this.play(s.anim, true);
+    if (s.dash) this.trail.push({ x: this.x, y: this.y, age: 0 });
+    this.drawTrail(deltaMs);
   }
 
   /** Teal streak: the recent dash positions as a tapered ribbon that fades with age. */
@@ -207,7 +237,13 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     // Damage reduction is a percentage; all sources add up (Firewall, cyberware).
     const reduced = amount * Math.max(0, 1 - this.stats.damageReductionPct / 100);
     this.hp = Math.max(0, this.hp - Math.max(PLAYER.minDamageTaken, reduced));
-    this.scene.tweens.add({ targets: this, alpha: 0.3, duration: 80, yoyo: true, repeat: 2 });
+    this.blink();
+    emitFx(this.scene, ['hit', this.index]);
     return 'damaged';
+  }
+
+  /** The quick fade in and out that shows a hit landed. */
+  blink() {
+    this.scene.tweens.add({ targets: this, alpha: 0.3, duration: 80, yoyo: true, repeat: 2 });
   }
 }

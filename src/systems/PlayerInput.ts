@@ -81,6 +81,11 @@ export class LocalControls implements PlayerControls {
     this.tapped = true;
   }
 
+  /** Typed input that doesn't come from the keyboard (a co-op guest's touch prompt panel): sent with the next read. */
+  type(input: TypedInput) {
+    this.typed.push(input);
+  }
+
   read(typing: boolean, stick?: Phaser.Math.Vector2): PlayerCommands {
     const k = this.keys;
     const letters = !typing;

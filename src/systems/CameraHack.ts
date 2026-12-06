@@ -37,6 +37,16 @@ export class CameraHack {
   waitMs = 0;
   private pin = makePin();
 
+  /** Co-op: the state the guest needs to show this pole's hack. */
+  toNet(): unknown[] {
+    return [this.step, this.holdMs, this.typed, this.waitMs, this.pin];
+  }
+
+  /** Co-op guest: takes over the host's state. */
+  fromNet(n: unknown[]) {
+    [this.step, this.holdMs, this.typed, this.waitMs, this.pin] = n as [CameraStep, number, number, number, string];
+  }
+
   /** What to type at this step. Empty when nothing needs typing. */
   get text() {
     if (this.step === 'pin') return this.pin;

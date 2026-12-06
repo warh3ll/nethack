@@ -46,6 +46,8 @@ export class CombatDrone {
   private shadow: Phaser.GameObjects.Image;
   private bar: Phaser.GameObjects.Graphics;
   private barShown = false;
+  /** 0..1 while reloading, -1 otherwise (co-op: sent to the guest). */
+  private reload = -1;
 
   constructor(
     readonly skillId: string,
@@ -79,8 +81,12 @@ export class CombatDrone {
     this.move(time, s.leashRadius, range);
     this.draw(time);
 
+    this.reload = -1;
     if (this.reloadingUntil >= 0) {
-      if (time < this.reloadingUntil) return this.drawBar((time - (this.reloadingUntil - s.reloadMs)) / s.reloadMs);
+      if (time < this.reloadingUntil) {
+        this.reload = (time - (this.reloadingUntil - s.reloadMs)) / s.reloadMs;
+        return this.drawBar(this.reload);
+      }
       this.reloadingUntil = -1;
       this.ammo = s.magazine;
       this.clearBar();
@@ -105,6 +111,20 @@ export class CombatDrone {
       fired++;
     }
     if (this.ammo <= 0) this.reloadingUntil = time + s.reloadMs;
+  }
+
+  /** Co-op: where the drone is and how far its reload has come (-1 when not reloading), for the guest to draw. */
+  netState(): number[] {
+    return [Math.round(this.x), Math.round(this.y), this.reload];
+  }
+
+  /** Co-op guest: puts the drone where the host has it. */
+  applyRemote(x: number, y: number, reload: number, time: number) {
+    this.x = x;
+    this.y = y;
+    this.draw(time);
+    if (reload >= 0) this.drawBar(reload);
+    else this.clearBar();
   }
 
   /** Hovers at the player, pushed up to `leash` px towards the nearest enemy (less if a building is in the way). */

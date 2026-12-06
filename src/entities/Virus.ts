@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import { getVirusStats } from '../data/skills';
+import { emitFx } from '../net/protocol';
 import type { PlayerStats } from '../systems/Progression';
 import { ENEMY_KILLED, type Enemy } from './Enemy';
 import type { SkillOwner } from './Player';
@@ -49,6 +50,11 @@ export class Virus {
     scene.events.once('shutdown', () => scene.events.off(ENEMY_KILLED, this.spreadFrom, this));
   }
 
+  /** Index of the player this Virus belongs to (co-op: the guest marks infections by it). */
+  get ownerIndex() {
+    return this.owner.index;
+  }
+
   get stats() {
     return getVirusStats(this.skillId, this.level);
   }
@@ -84,7 +90,7 @@ export class Virus {
       }
     }
 
-    this.drawInfected();
+    this.draw();
   }
 
   private infect(e: Enemy) {
@@ -106,7 +112,8 @@ export class Virus {
    * Cosmetic: a glowing packet flies to the new victim, from the player or from the dead enemy.
    * It follows the victim as it moves; if the victim dies mid-flight it finishes at the last spot. Circles are pooled and reused.
    */
-  private playJump(fromX: number, fromY: number, target: Enemy) {
+  playJump(fromX: number, fromY: number, target: Enemy) {
+    emitFx(this.scene, ['virus', this.owner.index, this.skillId, fromX, fromY, target.netId]);
     let dot = this.jumpPool.find((d) => !d.visible);
     if (!dot) {
       dot = this.scene.add.circle(0, 0, JUMP_FX.radius, INFECTED_COLOR).setDepth(6);
@@ -174,7 +181,7 @@ export class Virus {
   }
 
   /** Green ring around every infected enemy. */
-  private drawInfected() {
+  draw() {
     this.fx.clear().lineStyle(2, INFECTED_COLOR, 0.9);
     for (const obj of this.enemies.getChildren()) {
       const e = obj as Enemy;

@@ -14,6 +14,7 @@ import { Connect } from './Connect';
 import { Hack, INTERACT_KEY, promptWords, type KeyResult } from './Hack';
 import type { Actor, TypedInput } from './PlayerInput';
 import type { TouchInteract } from '../ui/TouchInteract';
+import { emitFx, type ObjectivesNet } from '../net/protocol';
 
 /** The prompt that takes input right now, as the touch prompt panel needs it (GAME_DESIGN section 8b). */
 export interface TouchPrompt {
@@ -51,6 +52,8 @@ export interface ObjectiveEntry {
   outposts: Outpost[] | null;
   /** Only for 'destroyFactories' objectives: how many factories have gone down so far. */
   factoriesDown: number;
+  /** Co-op guest: parts destroyed and total, as the host counts them (the guest has no outposts of its own). */
+  netCount?: { down: number; total: number } | null;
   done: boolean;
 }
 
@@ -107,6 +110,8 @@ export class Objectives {
   private heldLast = new Set<Player>();
   /** The players still standing as of the last update. */
   private actors: Actor[] = [];
+  /** Co-op guest: the objectives only show what the host reports (applyNet), they never run. */
+  private remote = false;
 
   constructor(
     scene: Phaser.Scene,
@@ -195,7 +200,9 @@ export class Objectives {
   /** One smack on the server (E, or a tap on the server). */
   private smack(e: ObjectiveEntry) {
     if (!e.server || !e.hack) return;
-    if (e.hack.onKey(INTERACT_KEY) === 'ok') e.server.wriggle();
+    if (e.hack.onKey(INTERACT_KEY) !== 'ok') return;
+    e.server.wriggle();
+    emitFx(this.scene, ['wriggle', this.entries.indexOf(e)]);
   }
 
   /** A random number of outposts on a ring around the centre; more outposts means a bit less hp each. */
@@ -219,6 +226,7 @@ export class Objectives {
 
   /** Parts destroyed and total (outposts, or factories), for the objective panel; null for other objective types. */
   progressCount(e: ObjectiveEntry) {
+    if (this.remote) return e.netCount ?? null;
     if (e.def.type === 'destroyFactories') return { down: Math.min(e.factoriesDown, e.def.total ?? 0), total: e.def.total ?? 0 };
     if (!e.outposts) return null;
     return { down: e.outposts.filter((o) => !Objectives.standing(o)).length, total: e.outposts.length };
@@ -562,13 +570,19 @@ export class Objectives {
     const pole = this.typingPoleOf(player);
     if (pole) {
       const result = pole.hack.onKey(key);
-      if (result === 'wrong') pole.pole.flashError();
+      if (result === 'wrong') {
+        pole.pole.flashError();
+        emitFx(this.scene, ['poleErr', this.poles.indexOf(pole)]);
+      }
       return result;
     }
     const e = this.promptServerOf(player);
     if (!e?.server || !e.hack || e.hack.prompt?.kind === 'smack') return 'ignored';
     const result = e.hack.onKey(key);
-    if (result === 'wrong') e.server.flashError();
+    if (result === 'wrong') {
+      e.server.flashError();
+      emitFx(this.scene, ['srvErr', this.entries.indexOf(e)]);
+    }
     return result;
   }
 
@@ -586,6 +600,103 @@ export class Objectives {
     const pole = this.typingPoleOf(player);
     if (pole) return pole.hack.onWord(word);
     return this.promptServerOf(player)?.hack?.onWord(word) ?? 'ignored';
+  }
+
+  /** Co-op: everything the guest needs to show the objectives. `players` in index order. */
+  netState(players: Player[]): ObjectivesNet {
+    const idx = (p: Player | null) => (p ? players.indexOf(p) : -1);
+    return {
+      entries: this.entries.map((e) => ({
+        done: e.done,
+        hack: e.hack?.toNet() ?? null,
+        connect: e.connect?.toNet() ?? null,
+        typist: idx(e.typist),
+        carrier: idx(e.carrier),
+        count: this.progressCount(e),
+        secrets: !!e.outposts && !!e.dossier,
+      })),
+      poles: this.poles.map((p) => ({ hack: p.hack.toNet(), typist: idx(p.typist) })),
+      engaged: players.map((p) => {
+        const e = this.engaged.get(p);
+        return e ? this.entries.indexOf(e) : -1;
+      }),
+      revealed: this.mapRevealed ? Math.max(0, this.poles.findIndex((p) => p.hack.done)) : -1,
+      counting: this.counting,
+      countdownMs: this.countdownMs,
+    };
+  }
+
+  /** Co-op guest: takes over the host's state, and plays what changed (a finished objective, the map revealed). */
+  applyNet(n: ObjectivesNet, players: Player[]) {
+    this.remote = true;
+    const who = (i: number) => (i >= 0 ? (players[i] ?? null) : null);
+    n.entries.forEach((ne, i) => {
+      const e = this.entries[i];
+      if (!e || e.done) return;
+      if (ne.hack) e.hack?.fromNet(ne.hack);
+      if (ne.connect) e.connect?.fromNet(ne.connect);
+      e.typist = who(ne.typist);
+      e.carrier = who(ne.carrier);
+      e.netCount = ne.count;
+      if (ne.secrets && !e.dossier) e.dossier = new Dossier(this.scene, e.def.x, e.def.y, 'secrets', 'SECRETS STOLEN', STEAL_SECRETS.pickupRadius);
+      if (ne.done) this.finish(e);
+    });
+    this.engaged.clear();
+    n.engaged.forEach((ei, pi) => {
+      const p = players[pi];
+      const e = ei >= 0 ? this.entries[ei] : undefined;
+      if (p && e && !e.done) this.engaged.set(p, e);
+    });
+    n.poles.forEach((np, i) => {
+      const p = this.poles[i];
+      if (!p) return;
+      p.hack.fromNet(np.hack);
+      p.typist = who(np.typist);
+    });
+    if (n.revealed >= 0 && !this.mapRevealed) {
+      this.mapRevealed = true;
+      this.poles.forEach((p, i) => p.pole.playRevealed(i === n.revealed));
+      this.onMapRevealed();
+    }
+    this.counting = n.counting;
+    this.countdownMs = n.countdownMs;
+    for (const p of players) p.typingLock = this.typingFor(p);
+  }
+
+  /** Co-op guest: draws the servers, cables, poles and the exit ring from the state applyNet took over. Every frame. */
+  renderRemote(players: Player[]) {
+    const standing = players.filter((p) => !p.isDead);
+    const engaged = new Set(this.engaged.values());
+    for (const e of this.entries) {
+      if (e.done) continue;
+      if (e.server && e.hack) e.server.render(e.hack, engaged.has(e));
+      if (e.connect && e.cable) {
+        const cable = e.cable;
+        const end = e.carrier ?? this.viewer;
+        const shown = e.carrier ? [e.carrier] : standing;
+        const nearA = shown.some((p) => dist(p, cable.a) <= CONNECT_SERVERS.grabRadius);
+        const nearB = shown.some((p) => dist(p, cable.b) <= CONNECT_SERVERS.attachRadius);
+        cable.render(e.connect, end.x, end.y, nearA, nearB);
+      }
+    }
+    if (!this.mapRevealed) for (const p of this.poles) p.pole.render(p.hack, standing.some((q) => dist(q, p.pole) <= CAMERA_POLE.range));
+    this.extraction?.render(this.counting ? Math.max(1, Math.ceil(this.countdownMs / 1000)) : 0);
+  }
+
+  /** Co-op guest: the guest moves their own character, so they keep themselves within the cable's reach. */
+  tetherViewer() {
+    for (const e of this.entries) {
+      if (e.done || e.carrier !== this.viewer || !e.connect?.grabbed || !e.cable) continue;
+      this.tether(this.viewer, e.connect.from === 'a' ? e.cable.a : e.cable.b);
+    }
+  }
+
+  /** Co-op guest: a server wriggling from a smack, or a server or pole flashing a wrong key. */
+  playFx(kind: 'wriggle' | 'srvErr' | 'poleErr', index: number) {
+    if (kind === 'poleErr') return this.poles[index]?.pole.flashError();
+    const server = this.entries[index]?.server;
+    if (kind === 'wriggle') server?.wriggle();
+    else server?.flashError();
   }
 
   /** The prompt the screen's own player answers right now, for the touch panel. Null when they have nothing to type. */

@@ -1,9 +1,14 @@
 import Phaser from 'phaser';
 import { CREDITS } from '../data/balance';
 
+/** Last network id handed out (co-op: the host and the guest name chips by it). Wraps at 16 bits. */
+let lastNetId = 0;
+
 /** Pooled credit chip dropped by a dead enemy. Never destroyed: drop() reuses it, collect() returns it to the pool. */
 export class CreditChip extends Phaser.GameObjects.Image {
   value = 0;
+  /** Co-op: names this drop over the network. */
+  netId = 0;
   /** The player it is flying to once magnetized, or null. */
   private target: { x: number; y: number } | null = null;
 
@@ -14,6 +19,8 @@ export class CreditChip extends Phaser.GameObjects.Image {
   }
 
   drop(x: number, y: number, value: number) {
+    lastNetId = (lastNetId % 0xffff) + 1;
+    this.netId = lastNetId;
     this.value = value;
     this.target = null;
     this.setPosition(x, y).setActive(true).setVisible(true);

@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import { getEmpStats } from '../data/skills';
+import { emitFx } from '../net/protocol';
 import type { PlayerStats } from '../systems/Progression';
 import type { Enemy } from './Enemy';
 import type { SkillOwner } from './Player';
@@ -51,7 +52,9 @@ export class EmpShock {
     this.playRing(s.radius);
   }
 
-  private playRing(radius: number) {
+  /** The pulse's ring, from the owner out to `radius`. Public for the co-op guest, which plays it from the host's events. */
+  playRing(radius: number) {
+    emitFx(this.scene, ['emp', this.owner.index, this.skillId, radius]);
     let ring = this.ringPool.find((r) => !r.visible);
     if (!ring) {
       ring = this.scene.add.circle(0, 0, 1, COLOR, 0.12).setStrokeStyle(3, COLOR).setDepth(6);

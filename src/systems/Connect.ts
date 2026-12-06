@@ -12,6 +12,21 @@ export class Connect {
   /** How long E has been held at the target server (ms). */
   attachMs = 0;
 
+  /** Co-op: the state the guest needs to draw the cable. */
+  toNet(): unknown[] {
+    const u = this.unwind;
+    return [this.grabbed, this.from, this.attachMs, u ? [u.x, u.y, u.ms, u.from] : null];
+  }
+
+  /** Co-op guest: takes over the host's state. */
+  fromNet(n: unknown[]) {
+    const [grabbed, from, attachMs, u] = n as [boolean, 'a' | 'b', number, [number, number, number, 'a' | 'b'] | null];
+    this.grabbed = grabbed;
+    this.from = from;
+    this.attachMs = attachMs;
+    this.unwind = u ? { x: u[0], y: u[1], ms: u[2], from: u[3] } : null;
+  }
+
   get progress() {
     return Math.min(1, this.attachMs / CONNECT_SERVERS.attachMs);
   }

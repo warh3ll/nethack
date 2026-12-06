@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import { createParallax } from '../entities/Parallax';
+import { devNetRole, startDevLobby } from '../net/session';
 import { account } from '../systems/Account';
 import { addButton } from '../ui/Button';
 import { canFullscreen, toggleFullscreen } from '../ui/fullscreen';
@@ -69,6 +70,16 @@ export class MenuScene extends Phaser.Scene {
     this.input.keyboard!.on('keydown-F', () => {
       if (!this.dialog) toggleFullscreen(this);
     });
+
+    // Dev builds only: ?net=host / ?net=guest pairs two tabs for a co-op run (stand-in for the lobby, docs/PLAN.md K4).
+    const netRole = devNetRole();
+    if (netRole) {
+      const status = this.add
+        .text(SCREEN_MARGIN, SCREEN_MARGIN, '', { fontFamily: 'monospace', fontSize: '16px', color: GOLD, stroke: '#05060a', strokeThickness: 3 })
+        .setScrollFactor(0)
+        .setDepth(10);
+      startDevLobby(this, netRole, (text) => status.setText(text));
+    }
 
     this.layout();
     this.scale.on('resize', this.layout, this);

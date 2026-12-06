@@ -10,6 +10,8 @@ import type { SpawnPoint } from './SpawnPoints';
 const DEPTH = -9;
 
 type State = 'intact' | 'damaged' | 'destroyed';
+/** States by number, for the network. */
+const STATES: State[] = ['intact', 'damaged', 'destroyed'];
 
 interface Site {
   building: Rect;
@@ -95,19 +97,43 @@ export class Factories {
     for (const s of this.sites) {
       if (s.state !== 'intact' || !s.core) continue;
       if (s.core.hp >= s.core.maxHp * SPAWN_POINTS.factoryDamagedAt) continue;
-      s.state = 'damaged';
       s.core.setTexture('enemy-factoryCore-damaged');
-      for (const l of s.lights) setGlow(l, LIGHTING.factoryDamaged);
-      this.draw(s);
+      this.showDamaged(s);
     }
   }
 
+  private showDamaged(s: Site) {
+    s.state = 'damaged';
+    for (const l of s.lights) setGlow(l, LIGHTING.factoryDamaged);
+    this.draw(s);
+  }
+
+  /** Co-op: each factory's state, for the guest. */
+  netState(): number[] {
+    return this.sites.map((s) => STATES.indexOf(s.state));
+  }
+
+  /** Co-op guest: takes over the host's states, with the same looks and explosion. The guest's cores are the host's enemies. */
+  applyNet(states: number[]) {
+    states.forEach((code, i) => {
+      const s = this.sites[i];
+      const state = STATES[code];
+      if (!s || !state || state === s.state) return;
+      if (state === 'damaged') this.showDamaged(s);
+      else if (state === 'destroyed') this.showDestroyed(s);
+    });
+  }
+
   private destroy(site: Site) {
-    site.state = 'destroyed';
     site.core = null; // the enemy goes back to the pool and may come back as something else
+    this.showDestroyed(site);
+    this.onDestroyed(site.point);
+  }
+
+  private showDestroyed(site: Site) {
+    site.state = 'destroyed';
     for (const l of site.lights) setGlow(l, null);
     this.draw(site);
-    this.onDestroyed(site.point);
     this.explode(site.point.door.x - CITY.tileSize * 3, tileToWorld(site.building.y + site.building.h));
   }
 

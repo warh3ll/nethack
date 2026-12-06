@@ -50,7 +50,14 @@ import { TouchPromptPanel } from '../ui/TouchPromptPanel';
 import { watchTouchMode } from '../ui/touchMode';
 import { CYBERWARE, CYBER_FX } from '../data/cyberware';
 import { Discharge } from '../systems/Discharge';
-import { DevSecondControls, LocalControls, type Actor } from '../systems/PlayerInput';
+import { DevSecondControls, idleCommands, LocalControls, type Actor, type TypedInput } from '../systems/PlayerInput';
+import type { SpawnPoint } from '../systems/SpawnPoints';
+import type { PromptInput } from '../ui/TouchPromptPanel';
+import { GuestSync } from '../net/GuestSync';
+import { HostSync } from '../net/HostSync';
+import { NetworkControls } from '../net/NetworkControls';
+import { emitFx } from '../net/protocol';
+import type { NetRun } from '../net/session';
 import { RunPlayer, type Skill } from '../systems/RunPlayer';
 import { canFullscreen, toggleFullscreen } from '../ui/fullscreen';
 
@@ -121,6 +128,15 @@ export class GameScene extends Phaser.Scene {
   /** True from the level-up burst until the last pending upgrade is picked. The run is frozen meanwhile. */
   private levelingUp = false;
   private pendingLevelUps = 0;
+  /** Co-op (GAME_DESIGN section 9b): which side this screen is and the link to the other one; null in solo play. */
+  private net: NetRun | null = null;
+  private hostSync: HostSync | null = null;
+  private guestSync: GuestSync | null = null;
+  /** Co-op guest: the host's world is stopped (their pause screen, level-up picker or death). */
+  private hostFrozen = false;
+  private spawnPoints: SpawnPoint[] = [];
+  /** Every cache the run started with, in order: co-op names a cache by its place in this list. */
+  private allCaches: DataCache[] = [];
 
   constructor() {
     super('game');
@@ -134,6 +150,15 @@ export class GameScene extends Phaser.Scene {
   /** This screen's player's level, XP, skills and stats. */
   private get progression(): Progression {
     return this.me.progression;
+  }
+
+  /** False while input is ignored: paused, level-up picker, game over, or (co-op guest) the host's world stopped. */
+  private acceptingInput() {
+    return !this.gameOver && !this.paused && !this.levelingUp && !this.hostFrozen;
+  }
+
+  init(data?: { net?: NetRun }) {
+    this.net = data?.net ?? null;
   }
 
   private alivePlayers(): RunPlayer[] {
@@ -153,9 +178,13 @@ export class GameScene extends Phaser.Scene {
     this.levelingUp = false;
     this.pendingLevelUps = 0;
     this.minimap = null;
+    this.hostSync = null;
+    this.guestSync = null;
+    this.hostFrozen = false;
+    const guest = this.net?.role === 'guest';
 
     createParallax(this);
-    this.citySeed = pickSeed();
+    this.citySeed = this.net?.seed ?? pickSeed();
     const city = generateCity(this.citySeed);
     enableLighting(this);
     createMap(this, city);
@@ -182,6 +211,7 @@ export class GameScene extends Phaser.Scene {
     // Data caches: scattered on the map. Not objectives, so the compass and marker ignore them.
     this.caches.forEach((c) => c.destroy());
     this.caches = pickCachePositions(city, objectivePoints(objectiveDefs)).map((p) => new DataCache(this, p.x, p.y));
+    this.allCaches = [...this.caches];
     watchTouchMode(this);
     this.touch = new TouchInteract(this);
     this.cacheTouch.clear();
@@ -189,67 +219,35 @@ export class GameScene extends Phaser.Scene {
     for (const c of this.caches) this.cacheTouch.set(c, this.touch.tap(c.x, c.y, () => this.reachableCache(this.player) === c, () => this.me.controls.pressInteract()));
 
     // Dev builds only: ?p2 in the URL adds a local second player (IJKL to move, U to dash, O to interact) to test co-op rules with.
-    const devSecondPlayer = import.meta.env.DEV && new URLSearchParams(window.location.search).has('p2');
-    this.players = [this.createRunPlayer(0, city.start.x, city.start.y, 'local')];
-    if (devSecondPlayer) this.players.push(this.createRunPlayer(1, city.start.x + 60, city.start.y, 'dev2'));
-    this.me = this.players[0];
+    const devSecondPlayer = !this.net && import.meta.env.DEV && new URLSearchParams(window.location.search).has('p2');
+    // Co-op: player 0 is always the host and player 1 the guest, on both screens. Each brings their own cyberware.
+    const { x: sx, y: sy } = city.start;
+    const mate = this.net?.mateCyberware ?? [];
+    if (this.net?.role === 'host') {
+      this.players = [this.createRunPlayer(0, sx, sy, 'local', account.installed), this.createRunPlayer(1, sx + 60, sy, 'network', mate)];
+    } else if (guest) {
+      this.players = [this.createRunPlayer(0, sx, sy, 'network', mate), this.createRunPlayer(1, sx + 60, sy, 'local', account.installed)];
+      // HP and shields are the host's to decide.
+      for (const rp of this.players) rp.player.mirrored = true;
+    } else {
+      this.players = [this.createRunPlayer(0, sx, sy, 'local', account.installed)];
+      if (devSecondPlayer) this.players.push(this.createRunPlayer(1, sx + 60, sy, 'dev2', account.installed));
+    }
+    this.me = this.players[guest ? 1 : 0];
     this.shadows = new Shadows(this, this.players.map((p) => p.player), this.enemies);
     this.cameras.main.startFollow(this.player, true, 0.12, 0.12);
     this.cameras.main.setFollowOffset(0, 0);
     // Draw sprites on whole pixels so a moving pixel-art sprite does not shimmer or blur between pixel positions.
     this.cameras.main.roundPixels = true;
 
-    this.physics.add.overlap(this.bullets, this.enemies, (a, b) => {
-      const bullet = (a instanceof Bullet ? a : b) as Bullet;
-      const enemy = (a instanceof Enemy ? a : b) as Enemy;
-      if (!bullet.active || !enemy.active || enemy.hijacked) return; // hijacked enemies are allies
-      if (bullet.tryHit(enemy) && enemy.takeDamage(bullet.damage, true, bullet.skillId, true, bullet.owner)) {
-        this.onKill(this.players[bullet.owner] ?? this.me, enemy);
-      }
-    });
-
-    for (const rp of this.players) {
-      this.physics.add.overlap(rp.player, this.enemies, (_p, e) => {
-        const enemy = e as Enemy;
-        if (enemy.contactDamage <= 0 || enemy.hijacked) return; // outposts and hijacked enemies don't hurt on touch
-        const hit = rp.player.takeDamage(enemy.contactDamage, this.gameTime);
-        if (!hit) return;
-        if (hit === 'damaged') this.onPlayerHurt(rp);
-        // Defensive Matrix: the enemy whose touch landed takes damage back, blocked or not.
-        const back = rp.stats.retaliationDamage;
-        if (back <= 0) return;
-        rp.matrixFx.spike(enemy);
-        if (enemy.takeDamage(back, true, 'defensiveMatrix', true, rp.index)) this.onKill(rp, enemy);
-      });
-
-      this.physics.add.overlap(rp.player, this.enemyBullets, (_p, b) => {
-        const bullet = b as EnemyBullet;
-        if (!bullet.active) return;
-        // Carbon Fiber Second Skin: a hit that would land may instead fly back at the shooter, doing no damage.
-        const turned = rp.player.canBeHit(this.gameTime) && Math.random() < rp.stats.ricochetChance;
-        if (turned) this.ricochet(bullet, rp); // reads the bullet's velocity, so before kill() stops it
-        bullet.kill();
-        if (turned) return;
-        if (rp.player.takeDamage(bullet.damage, this.gameTime) === 'damaged') this.onPlayerHurt(rp);
-      });
-    }
-
-    // Enemy bullets hurt a hijacked (Rootkit) enemy too. Its death makes it explode, see Rootkit.
-    this.physics.add.overlap(this.enemyBullets, this.enemies, (a, b) => {
-      const bullet = (a instanceof EnemyBullet ? a : b) as EnemyBullet;
-      const enemy = (a instanceof Enemy ? a : b) as Enemy;
-      if (!bullet.active || !enemy.active || !enemy.hijacked) return;
-      bullet.kill();
-      enemy.takeDamage(bullet.damage);
-    });
-
-    // Keep the swarm from collapsing into a single blob. Factory cores stand on the sidewalk, so the swarm walks through them.
-    this.physics.add.collider(this.enemies, this.enemies, undefined, (a, b) => !(a as Enemy).stats.passable && !(b as Enemy).stats.passable);
+    if (guest) this.addGuestOverlaps();
+    else this.addOverlaps();
     // Buildings are solid for everyone who walks: after every physics step, anything overlapping one is pushed out.
     // They stop bullets too, the player's and the enemies' alike.
+    // A co-op guest only moves their own character: the rest stands where the host's updates put it.
     const solidBuildings = () => {
-      for (const rp of this.players) this.nav.pushOut(rp.player.body as Phaser.Physics.Arcade.Body);
-      for (const e of this.enemies.getChildren() as Enemy[]) if (e.active && !e.stats.stationary) this.nav.pushOut(e.body as Phaser.Physics.Arcade.Body);
+      for (const rp of guest ? [this.me] : this.players) this.nav.pushOut(rp.player.body as Phaser.Physics.Arcade.Body);
+      if (!guest) for (const e of this.enemies.getChildren() as Enemy[]) if (e.active && !e.stats.stationary) this.nav.pushOut(e.body as Phaser.Physics.Arcade.Body);
       for (const b of this.bullets.getChildren() as Bullet[]) if (b.active && this.nav.solidAt(b.x, b.y)) b.kill();
       for (const b of this.enemyBullets.getChildren() as EnemyBullet[]) if (b.active && this.nav.solidAt(b.x, b.y)) b.kill();
     };
@@ -287,7 +285,7 @@ export class GameScene extends Phaser.Scene {
     this.objectives = new Objectives(
       this,
       this.player,
-      () => !this.gameOver && !this.paused && !this.levelingUp,
+      () => this.acceptingInput(),
       () => this.endRun(true),
       () => {
         this.minimap = new Minimap(
@@ -307,6 +305,7 @@ export class GameScene extends Phaser.Scene {
       objectiveDefs,
       this.caches,
       (x, y, type, hp) => {
+        if (guest) return null; // the guest's enemies all come from the host
         const enemy = this.enemies.get() as Enemy | null;
         enemy?.spawn(x, y, type, hp);
         return enemy;
@@ -314,9 +313,11 @@ export class GameScene extends Phaser.Scene {
       this.touch,
       () => this.me.controls.pressInteract(),
     );
-    this.promptPanel = new TouchPromptPanel(this, this.objectives);
+    this.promptPanel = new TouchPromptPanel(this, guest ? this.remotePromptInput() : this.objectives);
     const spawnPoints = pickSpawnPoints(city, [...objectivePoints(objectiveDefs), ...this.caches, city.exit]);
+    this.spawnPoints = spawnPoints;
     this.spawner = new Spawner(this, spawnPoints, (x, y, type) => {
+      if (guest) return null;
       const enemy = this.enemies.get() as Enemy | null;
       enemy?.spawn(x, y, type, undefined, this.enemyScale());
       return enemy;
@@ -326,6 +327,7 @@ export class GameScene extends Phaser.Scene {
       city,
       spawnPoints,
       (x, y) => {
+        if (guest) return null;
         const core = this.enemies.get() as Enemy | null;
         core?.spawn(x, y, 'factoryCore');
         return core;
@@ -341,7 +343,7 @@ export class GameScene extends Phaser.Scene {
       this,
       this.player,
       pickAtmPositions(city, [...objectivePoints(objectiveDefs), ...this.caches, ...this.objectives.poles.map((p) => p.pole), city.start, city.exit], spawnPoints),
-      () => !this.gameOver && !this.paused && !this.levelingUp && !this.player.isDead && !this.objectives.typingFor(this.player),
+      () => this.acceptingInput() && !this.player.isDead && !this.objectives.typingFor(this.player),
       (amount) => (this.credits += amount),
       (x, y, enemies) => {
         const point = this.spawner.nearest(x, y);
@@ -393,7 +395,7 @@ export class GameScene extends Phaser.Scene {
     });
     this.pauseButton = this.createPauseButton();
 
-    this.joystick = new TouchJoystick(this, () => !this.gameOver && !this.paused && !this.levelingUp);
+    this.joystick = new TouchJoystick(this, () => this.acceptingInput());
     // A double tap on open ground drops a cable being carried (like E away from the target server).
     this.joystick.onDoubleTap = () => {
       if (this.objectives.carrying(this.player)) this.me.controls.pressInteract();
@@ -401,13 +403,118 @@ export class GameScene extends Phaser.Scene {
 
     this.scale.on('resize', this.onResize, this);
     this.events.once('shutdown', () => this.scale.off('resize', this.onResize, this));
+    this.startNet();
+  }
+
+  /** Co-op: links up with the other player (the host sends the world, the guest draws it). Nothing in solo play. */
+  private startNet() {
+    const net = this.net;
+    if (!net) return;
+    if (net.role === 'host') {
+      this.hostSync = new HostSync(
+        net.transport,
+        {
+          scene: this,
+          players: this.players,
+          enemies: this.enemies,
+          chips: this.chips,
+          state: () => {
+            const bodies = this.players.map((p) => p.player);
+            return {
+              clock: this.elapsedMs,
+              credits: this.credits,
+              blueprints: this.blueprints,
+              frozen: this.gameOver || this.paused || this.levelingUp || this.dying,
+              objectives: this.objectives.netState(bodies),
+              atms: this.atms.netState(bodies),
+              factories: this.factories.netState(),
+              flashes: this.spawner.netState(this.spawnPoints),
+            };
+          },
+        },
+        this.players[1].controls as NetworkControls,
+      );
+      return;
+    }
+    this.guestSync = new GuestSync(net.transport, {
+      scene: this,
+      players: this.players,
+      me: this.me,
+      enemies: this.enemies,
+      bullets: this.bullets,
+      enemyBullets: this.enemyBullets,
+      chips: this.chips,
+      objectives: this.objectives,
+      atms: this.atms,
+      factories: this.factories,
+      spawner: this.spawner,
+      spawnPoints: this.spawnPoints,
+      now: () => this.gameTime,
+      setRunState: (snap) => {
+        this.elapsedMs = snap.clock;
+        this.credits = snap.credits;
+        this.blueprints = snap.blueprints;
+        this.hostFrozen = snap.frozen;
+      },
+      removeCache: (i) => {
+        const cache = this.allCaches[i];
+        if (cache && this.caches.includes(cache)) this.removeCache(cache);
+      },
+      applyUpgrade: (u, rp) => this.applyUpgrade(u, rp),
+      levelUpFx: (rp, level) => this.playLevelUp(rp, level),
+      horde: (wave, of) => this.hordeAlert.show(this.gameTime, wave, of),
+      end: (won, bonus, credits) => this.endRun(won, { bonus, credits }),
+    });
+  }
+
+  /** Co-op guest: the touch panel's keys and word tiles go to the host with the guest's commands. */
+  private remotePromptInput(): PromptInput {
+    const send = (t: TypedInput) => {
+      (this.me.controls as LocalControls).type(t);
+      return 'ok' as const;
+    };
+    return { typeKeypad: (value) => send({ kind: 'keypad', value }), typeWord: (value) => send({ kind: 'word', value }) };
   }
 
   update(_time: number, delta: number) {
+    if (this.guestSync) return this.updateGuest(delta);
+    this.step(delta);
+    this.hostSync?.update(delta);
+  }
+
+  /**
+   * Co-op guest, every frame: the world comes from the host (GuestSync); only the guest's own character moves here,
+   * and its commands and position go back to the host.
+   */
+  private updateGuest(delta: number) {
+    if (this.gameOver) return;
+    this.gameTime += delta;
+    this.touch.update();
+    this.guestSync!.update(delta);
+    const me = this.me;
+    const cmd = me.controls.read(me.player.typingLock, this.joystick.vector);
+    me.cmd = this.acceptingInput() ? cmd : idleCommands();
+    me.player.update(this.hostFrozen ? undefined : me.cmd, this.hostFrozen ? 0 : delta);
+    this.objectives.tetherViewer();
+    this.guestSync!.sendInput(me.cmd, me.player.x, me.player.y);
+    this.runStats.trackPosition(me.player.x, me.player.y);
+    this.promptPanel.update(this.objectives.touchPrompt);
+    this.shiftCamera(delta);
+    this.hordeAlert.update(this.gameTime);
+    this.shadows.update();
+    this.drawEnemyBars();
+    this.updateCachePrompts();
+    this.minimap?.update();
+    this.drawHud();
+  }
+
+  /** One frame of the run, played out on this screen (solo, or the host of a co-op run). */
+  private step(delta: number) {
     if (this.gameOver || this.paused || this.levelingUp || this.dying) return;
 
     // Slow motion while typing a hack prompt: the world runs on scaled time, the hack on real time.
-    const scale = this.objectives.typingFor(this.player) ? HACK.typingTimeScale : 1;
+    // Never in co-op: the world doesn't slow for one player's typing (GAME_DESIGN section 9b).
+    const scale = !this.net && this.objectives.typingFor(this.player) ? HACK.typingTimeScale : 1;
     this.applyTimeScale(scale);
     const gameDelta = delta * scale;
     this.gameTime += gameDelta;
@@ -418,6 +525,9 @@ export class GameScene extends Phaser.Scene {
       // Each player's commands are read once per frame; only this screen's player has the touch stick.
       rp.cmd = rp.controls.read(rp.player.typingLock, rp === this.me ? this.joystick.vector : undefined);
       rp.player.update(rp.cmd, gameDelta);
+      // Co-op host: the guest moves their own character, so it stands where they say it is.
+      const reported = rp.controls instanceof NetworkControls ? rp.controls.position : null;
+      if (reported && rp.alive) rp.player.setPosition(reported.x, reported.y);
       if (!rp.alive) continue;
       for (const w of rp.weapons) w.update(this.gameTime);
       rp.discharge?.update(this.gameTime);
@@ -557,7 +667,8 @@ export class GameScene extends Phaser.Scene {
 
   private updateCachePrompts() {
     const reach = this.reachableCache(this.player);
-    for (const c of this.caches) c.showPrompt(c === reach, () => this.openCache(c));
+    // A co-op guest's tap goes to the host like E does.
+    for (const c of this.caches) c.showPrompt(c === reach, () => (this.guestSync ? this.me.controls.pressInteract() : this.openCache(c)));
   }
 
   /**
@@ -573,13 +684,18 @@ export class GameScene extends Phaser.Scene {
     const contents = this.progression.rollCacheContents(locked);
     new CachePicker(this, contents, (take) => {
       if (take) this.applyUpgrade(contents);
-      this.caches = this.caches.filter((c) => c !== cache);
-      this.cacheTouch.get(cache)?.destroy();
-      this.cacheTouch.delete(cache);
-      cache.destroy();
+      emitFx(this, ['cache', this.allCaches.indexOf(cache)]);
+      this.removeCache(cache);
       this.levelingUp = false;
       this.physics.resume();
     });
+  }
+
+  private removeCache(cache: DataCache) {
+    this.caches = this.caches.filter((c) => c !== cache);
+    this.cacheTouch.get(cache)?.destroy();
+    this.cacheTouch.delete(cache);
+    cache.destroy();
   }
 
   /** Credits are the team's: a chip picked up by anyone counts for everyone (GAME_DESIGN section 9b). */
@@ -609,6 +725,7 @@ export class GameScene extends Phaser.Scene {
       if (!rp.alive) continue;
       const gained = rp.progression.addXp(enemy.stats.xp * (rp === killer ? 1 : COOP.teammateXpShare));
       if (gained === 0) continue;
+      emitFx(this, ['lvl', rp.index, rp.progression.level]);
       if (rp === this.me) {
         this.pendingLevelUps += gained;
         this.tryStartLevelUp();
@@ -639,6 +756,12 @@ export class GameScene extends Phaser.Scene {
     this.drawHud();
     playLevelUpFx(this, this.player, this.progression.level);
     this.time.delayedCall(500, () => this.showUpgradePicker());
+  }
+
+  /** The level-up burst on a player. The flash clears the teammate tint, so it goes back on after. */
+  private playLevelUp(rp: RunPlayer, level: number) {
+    playLevelUpFx(this, rp.player, level);
+    if (rp.index > 0) this.time.delayedCall(400, () => rp.player.setTint(COOP.teammateTint).setTintMode(Phaser.TintModes.MULTIPLY));
   }
 
   private showUpgradePicker() {
@@ -672,6 +795,7 @@ export class GameScene extends Phaser.Scene {
       return;
     }
     const hpBefore = rp.player.maxHp;
+    emitFx(this, ['upg', rp.index, u]);
     rp.progression.apply(u);
     if (rp === this.me) this.skillBar.refresh();
     // Extra max HP from a passive comes with that much HP, so it isn't an empty bar.
@@ -688,12 +812,12 @@ export class GameScene extends Phaser.Scene {
    * One player in the run, with their own level, skills and installed cyberware. Index 0 is the host (or the only player).
    * Made after the enemy and bullet pools and the navigation exist, since their skills use them.
    */
-  private createRunPlayer(index: number, x: number, y: number, controls: 'local' | 'dev2'): RunPlayer {
-    const progression = new Progression(STARTING_SKILL, account.installed);
+  private createRunPlayer(index: number, x: number, y: number, controls: 'local' | 'dev2' | 'network', cyberware: string[]): RunPlayer {
+    const progression = new Progression(STARTING_SKILL, cyberware);
     const player = new Player(this, x, y, progression.stats, index);
     if (index > 0) player.setTint(COOP.teammateTint).setTintMode(Phaser.TintModes.MULTIPLY);
     const input =
-      controls === 'local' ? new LocalControls(this, this.touch, () => !this.gameOver && !this.paused && !this.levelingUp) : new DevSecondControls(this);
+      controls === 'local' ? new LocalControls(this, this.touch, () => this.acceptingInput()) : controls === 'dev2' ? new DevSecondControls(this) : new NetworkControls();
     const rp = new RunPlayer(player, progression, new DefensiveMatrixFx(this, player), input);
     rp.weapons = [this.createWeapon(STARTING_SKILL, rp)];
     // Cyberware that acts on its own; the stat pieces live in Progression.
@@ -761,6 +885,7 @@ export class GameScene extends Phaser.Scene {
       this.spawner.horde(this.gameTime, rp.player.x, rp.player.y, Math.min(wave.count, room), () => this.rollEnemyType(seconds), HORDES.warningMs, positions);
     }
     this.hordeAlert.show(this.gameTime, this.nextHorde, HORDES.waves.length);
+    emitFx(this, ['horde', this.nextHorde, HORDES.waves.length]);
   }
 
   /** Every living player has their own spawn stream at the normal rate (GAME_DESIGN section 9b). */
@@ -868,6 +993,73 @@ export class GameScene extends Phaser.Scene {
       : null;
   }
 
+  /** Hits, touches and shots that do damage: only where the run is played out (solo, or the co-op host). */
+  private addOverlaps() {
+    this.physics.add.overlap(this.bullets, this.enemies, (a, b) => {
+      const bullet = (a instanceof Bullet ? a : b) as Bullet;
+      const enemy = (a instanceof Enemy ? a : b) as Enemy;
+      if (!bullet.active || !enemy.active || enemy.hijacked) return; // hijacked enemies are allies
+      if (bullet.tryHit(enemy) && enemy.takeDamage(bullet.damage, true, bullet.skillId, true, bullet.owner)) {
+        this.onKill(this.players[bullet.owner] ?? this.me, enemy);
+      }
+    });
+
+    for (const rp of this.players) {
+      this.physics.add.overlap(rp.player, this.enemies, (_p, e) => {
+        const enemy = e as Enemy;
+        if (enemy.contactDamage <= 0 || enemy.hijacked) return; // outposts and hijacked enemies don't hurt on touch
+        const hit = rp.player.takeDamage(enemy.contactDamage, this.gameTime);
+        if (!hit) return;
+        if (hit === 'damaged') this.onPlayerHurt(rp);
+        // Defensive Matrix: the enemy whose touch landed takes damage back, blocked or not.
+        const back = rp.stats.retaliationDamage;
+        if (back <= 0) return;
+        rp.matrixFx.spike(enemy);
+        if (enemy.takeDamage(back, true, 'defensiveMatrix', true, rp.index)) this.onKill(rp, enemy);
+      });
+
+      this.physics.add.overlap(rp.player, this.enemyBullets, (_p, b) => {
+        const bullet = b as EnemyBullet;
+        if (!bullet.active) return;
+        // Carbon Fiber Second Skin: a hit that would land may instead fly back at the shooter, doing no damage.
+        const turned = rp.player.canBeHit(this.gameTime) && Math.random() < rp.stats.ricochetChance;
+        if (turned) this.ricochet(bullet, rp); // reads the bullet's velocity, so before kill() stops it
+        bullet.kill();
+        if (turned) return;
+        if (rp.player.takeDamage(bullet.damage, this.gameTime) === 'damaged') this.onPlayerHurt(rp);
+      });
+    }
+
+    // Enemy bullets hurt a hijacked (Rootkit) enemy too. Its death makes it explode, see Rootkit.
+    this.physics.add.overlap(this.enemyBullets, this.enemies, (a, b) => {
+      const bullet = (a instanceof EnemyBullet ? a : b) as EnemyBullet;
+      const enemy = (a instanceof Enemy ? a : b) as Enemy;
+      if (!bullet.active || !enemy.active || !enemy.hijacked) return;
+      bullet.kill();
+      enemy.takeDamage(bullet.damage);
+    });
+
+    // Keep the swarm from collapsing into a single blob. Factory cores stand on the sidewalk, so the swarm walks through them.
+    this.physics.add.collider(this.enemies, this.enemies, undefined, (a, b) => !(a as Enemy).stats.passable && !(b as Enemy).stats.passable);
+  }
+
+  /** Co-op guest: shots fly and stop here only for looks; all the damage is dealt on the host. */
+  private addGuestOverlaps() {
+    this.physics.add.overlap(this.bullets, this.enemies, (a, b) => {
+      const bullet = (a instanceof Bullet ? a : b) as Bullet;
+      const enemy = (a instanceof Enemy ? a : b) as Enemy;
+      if (bullet.active && enemy.active && !enemy.hijacked) bullet.tryHit(enemy);
+    });
+    for (const rp of this.players) {
+      this.physics.add.overlap(rp.player, this.enemyBullets, (_p, b) => (b as EnemyBullet).kill());
+    }
+    this.physics.add.overlap(this.enemyBullets, this.enemies, (a, b) => {
+      const bullet = (a instanceof EnemyBullet ? a : b) as EnemyBullet;
+      const enemy = (a instanceof Enemy ? a : b) as Enemy;
+      if (bullet.active && enemy.active && enemy.hijacked) bullet.kill();
+    });
+  }
+
   /**
    * Sends a player bullet back at whoever fired `bullet`, at its original damage (straight back if the shooter is gone).
    */
@@ -878,17 +1070,25 @@ export class GameScene extends Phaser.Scene {
     (this.bullets.get() as Bullet | null)?.fire(bullet.x, bullet.y, angle, CYBER_FX.ricochetSpeed, bullet.damage, 0, bullet.maxDistance, 'bullet-enemy', 'carbonFiberSkin', rp.index);
   }
 
-  private endRun(won = false) {
+  /** Credits for extracting: the full bonus early, less the longer the run took. */
+  private extractionBonus(won: boolean) {
+    const eb = CREDITS.extractionBonus;
+    const t = Phaser.Math.Clamp((this.elapsedMs / 1000 - eb.fullUntilSeconds) / (eb.minFromSeconds - eb.fullUntilSeconds), 0, 1);
+    return won ? Math.round(Phaser.Math.Linear(eb.max, eb.min, t)) : 0;
+  }
+
+  /** `fromHost`: a co-op guest takes the bonus and the final credits the host worked out. */
+  private endRun(won = false, fromHost?: { bonus: number; credits: number }) {
     if (this.gameOver) return; // credits must only be banked once
     this.gameOver = true;
     this.physics.pause();
-    const eb = CREDITS.extractionBonus;
-    const t = Phaser.Math.Clamp((this.elapsedMs / 1000 - eb.fullUntilSeconds) / (eb.minFromSeconds - eb.fullUntilSeconds), 0, 1);
-    const bonus = won ? Math.round(Phaser.Math.Linear(eb.max, eb.min, t)) : 0;
-    this.credits += bonus;
+    const bonus = fromHost?.bonus ?? this.extractionBonus(won);
+    this.credits = fromHost?.credits ?? this.credits + bonus;
+    emitFx(this, ['end', won, bonus, this.credits]);
     account.bankRun(this.credits, this.blueprints);
     this.drawHud();
-    const reboot = () => this.scene.restart();
+    // Co-op: both go back to the menu, where the two screens pair up again.
+    const reboot = () => (this.net ? this.scene.start('menu') : this.scene.restart());
     const toMenu = () => this.scene.start('menu');
     let armed = false;
     const tapped = (go: () => void) => {
@@ -920,16 +1120,22 @@ export class GameScene extends Phaser.Scene {
   private togglePause() {
     if (this.gameOver || this.levelingUp) return;
     this.paused = !this.paused;
+    // A co-op guest's pause screen covers only their own screen: the host's world runs on.
+    const freeze = !this.guestSync;
     if (this.paused) {
       this.joystick.release();
-      this.physics.pause();
-      this.tweens.pauseAll();
-      this.time.paused = true;
+      if (freeze) {
+        this.physics.pause();
+        this.tweens.pauseAll();
+        this.time.paused = true;
+      }
       this.drawPauseOverlay();
     } else {
-      this.physics.resume();
-      this.tweens.resumeAll();
-      this.time.paused = false;
+      if (freeze) {
+        this.physics.resume();
+        this.tweens.resumeAll();
+        this.time.paused = false;
+      }
       this.confirmingQuit = false;
       this.pauseOverlay?.destroy();
       this.pauseOverlay = undefined;

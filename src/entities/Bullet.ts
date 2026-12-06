@@ -2,6 +2,9 @@ import Phaser from 'phaser';
 import { Enemy } from './Enemy';
 import { insideMap } from './MapWall';
 
+/** Scene event fired for every shot: (x, y, angle, speed, pierce, range, texture, skillId, owner). Co-op sends it to the guest. */
+export const BULLET_FIRED = 'bullet-fired';
+
 /** Pooled projectile. */
 export class Bullet extends Phaser.Physics.Arcade.Image {
   damage = 0;
@@ -30,6 +33,7 @@ export class Bullet extends Phaser.Physics.Arcade.Image {
     this.startX = x;
     this.startY = y;
     this.hit.clear();
+    this.scene.events.emit(BULLET_FIRED, x, y, angle, speed, pierce, range, texture, skillId, owner);
   }
 
   /** Called on overlap. Returns false if this enemy was already hit by this bullet. */

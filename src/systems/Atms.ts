@@ -7,6 +7,10 @@ import { type City, type Point } from './City';
 import { distance, pickApart, serverSpots } from './CitySpots';
 import type { Actor } from './PlayerInput';
 import type { Player } from '../entities/Player';
+import { emitFx } from '../net/protocol';
+
+/** Phases by number, for the network. */
+const PHASES: AtmPhase[] = ['idle', 'decrypting', 'channeling', 'offline'];
 
 /**
  * Picks the ATM positions of one run: on the sidewalk against a building's south wall (the same spots servers use),
@@ -47,7 +51,7 @@ export class Atms {
   private states: AtmState[];
 
   constructor(
-    scene: Phaser.Scene,
+    private scene: Phaser.Scene,
     /** The screen's own player: the touch targets and the hints are theirs. */
     private viewer: Player,
     positions: Point[],
@@ -90,6 +94,36 @@ export class Atms {
     }
   }
 
+  /** Co-op: each ATM's phase, hold, holder, channeler and channel time, for the guest. `players` in index order. */
+  netState(players: Player[]): number[][] {
+    const idx = (p: Player | null) => (p ? players.indexOf(p) : -1);
+    return this.states.map((s) => [PHASES.indexOf(s.phase), Math.round(s.holdMs), idx(s.holder), idx(s.channeler), Math.round(s.channelMs)]);
+  }
+
+  /** Co-op guest: takes over the host's state (switching an ATM off when the host did). */
+  applyNet(n: number[][], players: Player[]) {
+    n.forEach(([phase, holdMs, holder, channeler, channelMs], i) => {
+      const s = this.states[i];
+      if (!s) return;
+      if (PHASES[phase] === 'offline' && s.phase !== 'offline') s.atm.goOffline();
+      s.phase = PHASES[phase] ?? s.phase;
+      s.holdMs = holdMs;
+      s.holder = players[holder] ?? null;
+      s.channeler = players[channeler] ?? null;
+      s.channelMs = channelMs;
+    });
+  }
+
+  /** Co-op guest: draws every ATM from the state applyNet took over. Every frame. */
+  renderRemote() {
+    for (const s of this.states) this.render(s, distance(this.viewer, s.atm) <= ATMS.radius);
+  }
+
+  /** Co-op guest: a credit floating up from an ATM, as the host paid it out. */
+  floatCredit(index: number) {
+    this.states[index]?.atm.floatCredit(1);
+  }
+
   /** `actors`: the players still standing, with this frame's commands. */
   update(deltaMs: number, actors: Actor[]) {
     for (const s of this.states) {
@@ -130,6 +164,7 @@ export class Atms {
       s.creditMs -= every;
       this.addCredits(1);
       s.atm.floatCredit(1);
+      emitFx(this.scene, ['atmCredit', this.states.indexOf(s)]);
     }
     if (s.channelMs >= ATMS.channelMs) return this.shutDown(s);
     while (s.wavesSent < ATMS.waves.length && s.channelMs >= ATMS.waves[s.wavesSent].atMs) {

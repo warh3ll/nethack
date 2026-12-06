@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import { getRootkitStats } from '../data/skills';
+import { emitFx } from '../net/protocol';
 import type { PlayerStats } from '../systems/Progression';
 import { ENEMY_KILLED, type Enemy } from './Enemy';
 import type { SkillOwner } from './Player';
@@ -196,7 +197,8 @@ export class Rootkit {
   }
 
   /** Cosmetic: a quick bright flash on the enemy at the moment it is hijacked. */
-  private playFlash(x: number, y: number) {
+  playFlash(x: number, y: number) {
+    emitFx(this.scene, ['rkFlash', this.owner.index, this.skillId, x, y]);
     let flash = this.flashPool.find((f) => !f.visible);
     if (!flash) {
       flash = this.scene.add.circle(0, 0, FX.flashRadius, 0xffffff, 0.9).setStrokeStyle(3, COLOR).setDepth(7);
@@ -207,7 +209,8 @@ export class Rootkit {
   }
 
   /** Cosmetic: one smoke puff that rises, grows and fades. Together they make a plume over the enemy. */
-  private playSmoke(x: number, y: number) {
+  playSmoke(x: number, y: number) {
+    emitFx(this.scene, ['rkSmoke', this.owner.index, this.skillId, x, y]);
     let puff = this.smokePool.find((p) => !p.visible);
     if (!puff) {
       puff = this.scene.add.circle(0, 0, FX.puffRadius, SMOKE_COLOR).setDepth(7);
@@ -227,7 +230,8 @@ export class Rootkit {
     });
   }
 
-  private playBoom(x: number, y: number, radius: number) {
+  playBoom(x: number, y: number, radius: number) {
+    emitFx(this.scene, ['rkBoom', this.owner.index, this.skillId, x, y, radius]);
     let ring = this.boomPool.find((r) => !r.visible);
     if (!ring) {
       ring = this.scene.add.circle(0, 0, 1, COLOR, 0.25).setStrokeStyle(3, COLOR).setDepth(6);
