@@ -10,6 +10,10 @@ export interface NetRun {
   seed: number;
   /** The other player's installed cyberware (it acts on their character). */
   mateCyberware: string[];
+  /** Where both go after the results screen: back to the lobby with the link kept, or (dev tabs) to the menu. */
+  returnTo: 'lobby' | 'menu';
+  /** The room code, shown again in the lobby after a run ('' for dev tabs). */
+  code: string;
 }
 
 /** One transport per page: the BroadcastChannel stays open between runs. */
@@ -23,7 +27,7 @@ export function devNetRole(): 'host' | 'guest' | null {
 }
 
 /**
- * Dev stand-in for the lobby (docs/PLAN.md, K step 4): the guest tab says hello until the host tab answers with the
+ * Dev builds only, for testing without the internet (the real lobby is LobbyScene): the guest tab says hello until the host tab answers with the
  * seed, then both start the run. Called from the menu; it happens again every time both are back in the menu.
  * `onStatus` shows what it is waiting for.
  */
@@ -37,10 +41,10 @@ export function startDevLobby(scene: Phaser.Scene, role: 'host' | 'guest', onSta
       const seed = pickSeed();
       transport.send({ type: 'start', seed, cyberware: account.installed });
       cleanup();
-      scene.scene.start('game', { net: { role, transport, seed, mateCyberware: msg.cyberware } satisfies NetRun });
+      scene.scene.start('game', { net: { role, transport, seed, mateCyberware: msg.cyberware, returnTo: 'menu', code: '' } satisfies NetRun });
     } else if (role === 'guest' && msg.type === 'start') {
       cleanup();
-      scene.scene.start('game', { net: { role, transport, seed: msg.seed, mateCyberware: msg.cyberware } satisfies NetRun });
+      scene.scene.start('game', { net: { role, transport, seed: msg.seed, mateCyberware: msg.cyberware, returnTo: 'menu', code: '' } satisfies NetRun });
     }
   });
 

@@ -5,6 +5,10 @@ export interface Transport {
   send(msg: NetMessage): void;
   /** Calls `listener` for every message from the other side. Returns a function that stops listening. */
   listen(listener: (msg: NetMessage) => void): () => void;
+  /** Calls `listener` once the link is gone (the other side left or the connection dropped). Returns a function that stops listening. */
+  onClose(listener: () => void): () => void;
+  /** Ends the link from this side. */
+  close(): void;
 }
 
 /**
@@ -33,4 +37,11 @@ export class BroadcastTransport implements Transport {
       this.listeners.delete(listener);
     };
   }
+
+  /** The channel stays open for the life of the page, so it never closes. */
+  onClose() {
+    return () => {};
+  }
+
+  close() {}
 }

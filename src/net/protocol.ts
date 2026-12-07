@@ -4,11 +4,27 @@ import type { Upgrade } from '../systems/Progression';
 
 /**
  * Everything the host and the guest say to each other (GAME_DESIGN section 9b). Plain data, so any transport can
- * carry it: the dev BroadcastChannel now, PeerJS later (docs/PLAN.md, K step 4).
+ * carry it: PeerJS over the internet, or the dev BroadcastChannel between two tabs.
  */
-export type NetMessage = Hello | Start | GuestInput | Snapshot;
+export type NetMessage = Hello | LobbyState | Leave | Start | GuestInput | Snapshot;
 
-/** Guest → host, in the lobby: I'm here, with my installed cyberware. Repeated until the run starts. */
+/**
+ * Either way, in the lobby: this player's installed cyberware and whether they are ready. Sent on entering the lobby
+ * (with `ask`, so the other side answers with theirs) and whenever ready changes.
+ */
+export interface LobbyState {
+  type: 'lobby';
+  cyberware: string[];
+  ready: boolean;
+  ask: boolean;
+}
+
+/** Either way: this player left the lobby on purpose. */
+export interface Leave {
+  type: 'leave';
+}
+
+/** Dev tabs only (session.ts), guest → host: I'm here, with my installed cyberware. Repeated until the run starts. */
 export interface Hello {
   type: 'hello';
   cyberware: string[];

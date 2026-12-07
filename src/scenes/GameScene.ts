@@ -1087,9 +1087,12 @@ export class GameScene extends Phaser.Scene {
     emitFx(this, ['end', won, bonus, this.credits]);
     account.bankRun(this.credits, this.blueprints);
     this.drawHud();
-    // Co-op: both go back to the menu, where the two screens pair up again.
-    const reboot = () => (this.net ? this.scene.start('menu') : this.scene.restart());
-    const toMenu = () => this.scene.start('menu');
+    // Co-op: both go back to the lobby, still linked (dev tabs: to the menu, where they pair up again).
+    const net = this.net;
+    const toLobby = () =>
+      net?.returnTo === 'lobby' ? this.scene.start('lobby', { resume: { role: net.role, transport: net.transport, code: net.code } }) : this.scene.start('menu');
+    const reboot = () => (net ? toLobby() : this.scene.restart());
+    const toMenu = () => (net ? toLobby() : this.scene.start('menu'));
     let armed = false;
     const tapped = (go: () => void) => {
       if (armed) go();
@@ -1192,6 +1195,8 @@ export class GameScene extends Phaser.Scene {
     // The pause outlives the scene change unless it is released here.
     this.time.paused = false;
     this.tweens.resumeAll();
+    // Co-op: quitting mid-run leaves the room too (what the teammate's run does then is step 9 in docs/PLAN.md).
+    this.net?.transport.close();
     this.scene.start('menu');
   }
 

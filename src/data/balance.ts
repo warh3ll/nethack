@@ -100,6 +100,10 @@ export const COOP = {
   snapshotsPerSecond: 20,
   /** The guest shows the world this far in the past, so there is always a newer update to move things towards. */
   interpolationDelayMs: 100,
+  /** Letters in a room code (from an alphabet without look-alikes such as O and 0). */
+  roomCodeLength: 5,
+  /** Joining gives up after this long without reaching the room. */
+  joinTimeoutMs: 15000,
 }
 
 /** The map is a square centred on (0, 0). Straight edge to edge takes size / PLAYER.moveSpeed seconds (51 s); streets add about 30%. */

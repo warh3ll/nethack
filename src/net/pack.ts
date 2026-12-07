@@ -46,10 +46,11 @@ export function packEnemies(enemies: Enemy[]): ArrayBuffer {
   return buf;
 }
 
-export function unpackEnemies(buf: ArrayBuffer): Map<number, EnemyNet> {
-  const v = new DataView(buf);
+/** Takes the block as sent, or as a byte view of it (how some transports hand binary data back). */
+export function unpackEnemies(buf: ArrayBuffer | ArrayBufferView): Map<number, EnemyNet> {
+  const v = buf instanceof ArrayBuffer ? new DataView(buf) : new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   const out = new Map<number, EnemyNet>();
-  for (let o = 0; o + STRIDE <= buf.byteLength; o += STRIDE) {
+  for (let o = 0; o + STRIDE <= v.byteLength; o += STRIDE) {
     out.set(v.getUint16(o), {
       type: TYPES[v.getUint8(o + 2)],
       flags: v.getUint8(o + 3),

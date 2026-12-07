@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import { createParallax } from '../entities/Parallax';
+import { cleanRoomCode } from '../net/peer';
 import { devNetRole, startDevLobby } from '../net/session';
 import { account } from '../systems/Account';
 import { addButton } from '../ui/Button';
@@ -56,6 +57,7 @@ export class MenuScene extends Phaser.Scene {
       y += BUTTON_H + BUTTON_GAP;
     };
     button('[ENTER] START RUN', CYAN, () => this.startRun());
+    button('[O] CO-OP', CYAN, () => this.openCoop());
     button('[R] RIPDOC', CYAN, () => this.openRipdoc());
     button('[C] SAVE CODE', GOLD, () => this.openSaveCode());
     // Only where the browser supports it (not on iPhone, which uses Add to Home Screen instead).
@@ -64,6 +66,7 @@ export class MenuScene extends Phaser.Scene {
 
     // The keyboard reaches the game even while the player types in the dialog, so these all check for it.
     this.input.keyboard!.on('keydown-ENTER', () => this.startRun());
+    this.input.keyboard!.on('keydown-O', () => this.openCoop());
     this.input.keyboard!.on('keydown-R', () => this.openRipdoc());
     this.input.keyboard!.on('keydown-C', () => this.openSaveCode());
     this.input.keyboard!.on('keydown-ESC', () => this.dialog?.close());
@@ -83,6 +86,16 @@ export class MenuScene extends Phaser.Scene {
 
     this.layout();
     this.scale.on('resize', this.layout, this);
+
+    // A join link (?join=CODE) goes straight to the lobby. Taken out of the address, so coming back here doesn't join again.
+    const params = new URLSearchParams(window.location.search);
+    const join = cleanRoomCode(params.get('join') ?? '');
+    if (join) {
+      params.delete('join');
+      const rest = params.toString();
+      window.history.replaceState(null, '', `${window.location.pathname}${rest ? `?${rest}` : ''}`);
+      this.time.delayedCall(0, () => this.scene.start('lobby', { join }));
+    }
     this.events.once('shutdown', () => this.scale.off('resize', this.layout, this));
   }
 
@@ -92,6 +105,10 @@ export class MenuScene extends Phaser.Scene {
 
   private startRun() {
     if (!this.dialog) this.scene.start('game');
+  }
+
+  private openCoop() {
+    if (!this.dialog) this.scene.start('lobby');
   }
 
   private openRipdoc() {
