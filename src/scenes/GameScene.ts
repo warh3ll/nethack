@@ -1147,7 +1147,7 @@ export class GameScene extends Phaser.Scene {
     if (this.choiceIndicator) {
       const levels = this.choices.filter((c) => c.kind === 'level').length;
       this.choiceIndicator.setY(this.hud.y + this.hud.height + 8);
-      this.choiceIndicator.update(levels, this.choices.length - levels, !!this.picker || this.paused);
+      this.choiceIndicator.update(levels, this.choices.length - levels, !!this.picker || this.paused || this.gameOver);
     }
   }
 
