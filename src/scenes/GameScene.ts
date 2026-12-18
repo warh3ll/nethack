@@ -37,6 +37,7 @@ import { Objectives } from '../systems/Objectives';
 import { Progression, type Upgrade } from '../systems/Progression';
 import { addButton } from '../ui/Button';
 import { CachePicker } from '../ui/CachePicker';
+import { ChoiceIndicator } from '../ui/ChoiceIndicator';
 import { LevelUpPicker } from '../ui/LevelUpPicker';
 import { ObjectiveMarker } from '../ui/ObjectiveMarker';
 import { ObjectivePanel } from '../ui/ObjectivePanel';
@@ -63,6 +64,9 @@ import { canFullscreen, toggleFullscreen } from '../ui/fullscreen';
 
 /** Ignore taps this long after the game-over screen appears, so a thumb still steering doesn't skip it. */
 const RESTART_ARM_DELAY_MS = 800;
+
+/** A co-op choice waiting for its player. An offer put off with Tab is kept, so reopening it is no free reroll. */
+type Choice = { kind: 'level'; level: number; offer?: { upgrades: Upgrade[]; rerollsLeft: number } } | { kind: 'cache'; contents?: Upgrade };
 
 export class GameScene extends Phaser.Scene {
   /** Everyone in the run: one in solo, two in co-op (GAME_DESIGN section 9b). */
@@ -125,9 +129,19 @@ export class GameScene extends Phaser.Scene {
   private teammateMarker: ObjectiveMarker | null = null;
   /** True while the pause screen asks whether to give up the run. */
   private confirmingQuit = false;
-  /** True from the level-up burst until the last pending upgrade is picked. The run is frozen meanwhile. */
+  /**
+   * True while a level-up or cache picker is open. Solo: from the level-up burst until the last pending upgrade is
+   * picked, and the run is frozen meanwhile. Co-op: the world runs on, and this player stands still.
+   */
   private levelingUp = false;
   private pendingLevelUps = 0;
+  /** Co-op (GAME_DESIGN section 9b, no pause): level-ups and cache choices waiting for this screen's player, opened with Tab. */
+  private choices: Choice[] = [];
+  /** Co-op: the highest level that has had its choice queued. */
+  private levelsQueued = 1;
+  private choiceIndicator: ChoiceIndicator | null = null;
+  /** Co-op: the open picker, closed if the run ends under it (nothing stops for it). */
+  private picker: { destroy(): void } | null = null;
   /** Co-op (GAME_DESIGN section 9b): which side this screen is and the link to the other one; null in solo play. */
   private net: NetRun | null = null;
   private hostSync: HostSync | null = null;
@@ -150,6 +164,11 @@ export class GameScene extends Phaser.Scene {
   /** This screen's player's level, XP, skills and stats. */
   private get progression(): Progression {
     return this.me.progression;
+  }
+
+  /** Solo: the pause screen and pickers stop the run. Co-op: nothing does (GAME_DESIGN section 9b). */
+  private get worldStopped() {
+    return !this.net && (this.paused || this.levelingUp);
   }
 
   /** False while input is ignored: paused, level-up picker, game over, or (co-op guest) the host's world stopped. */
@@ -177,6 +196,9 @@ export class GameScene extends Phaser.Scene {
     this.dying = false;
     this.levelingUp = false;
     this.pendingLevelUps = 0;
+    this.choices = [];
+    this.levelsQueued = 1;
+    this.picker = null;
     this.minimap = null;
     this.hostSync = null;
     this.guestSync = null;
@@ -394,6 +416,12 @@ export class GameScene extends Phaser.Scene {
       if (this.paused && !this.confirmingQuit) toggleFullscreen(this);
     });
     this.pauseButton = this.createPauseButton();
+    this.choiceIndicator = this.net ? new ChoiceIndicator(this, () => this.openChoice()) : null;
+    if (this.net) {
+      // Tab would otherwise move the browser's focus.
+      this.input.keyboard!.addCapture('TAB');
+      this.input.keyboard!.on('keydown-TAB', () => this.openChoice());
+    }
 
     this.joystick = new TouchJoystick(this, () => this.acceptingInput());
     // A double tap on open ground drops a cable being carried (like E away from the target server).
@@ -418,13 +446,14 @@ export class GameScene extends Phaser.Scene {
           players: this.players,
           enemies: this.enemies,
           chips: this.chips,
+          guestPick: (u) => this.applyUpgrade(u, this.players[1]),
           state: () => {
             const bodies = this.players.map((p) => p.player);
             return {
               clock: this.elapsedMs,
               credits: this.credits,
               blueprints: this.blueprints,
-              frozen: this.gameOver || this.paused || this.levelingUp || this.dying,
+              frozen: this.gameOver || this.dying || this.worldStopped,
               objectives: this.objectives.netState(bodies),
               atms: this.atms.netState(bodies),
               factories: this.factories.netState(),
@@ -456,9 +485,10 @@ export class GameScene extends Phaser.Scene {
         this.blueprints = snap.blueprints;
         this.hostFrozen = snap.frozen;
       },
-      removeCache: (i) => {
+      cacheOpened: (i) => {
         const cache = this.allCaches[i];
         if (cache && this.caches.includes(cache)) this.removeCache(cache);
+        this.choices.push({ kind: 'cache' });
       },
       applyUpgrade: (u, rp) => this.applyUpgrade(u, rp),
       levelUpFx: (rp, level) => this.playLevelUp(rp, level),
@@ -491,6 +521,7 @@ export class GameScene extends Phaser.Scene {
     this.gameTime += delta;
     this.touch.update();
     this.guestSync!.update(delta);
+    this.queueLevelUps();
     const me = this.me;
     const cmd = me.controls.read(me.player.typingLock, this.joystick.vector);
     me.cmd = this.acceptingInput() ? cmd : idleCommands();
@@ -510,7 +541,7 @@ export class GameScene extends Phaser.Scene {
 
   /** One frame of the run, played out on this screen (solo, or the host of a co-op run). */
   private step(delta: number) {
-    if (this.gameOver || this.paused || this.levelingUp || this.dying) return;
+    if (this.gameOver || this.dying || this.worldStopped) return;
 
     // Slow motion while typing a hack prompt: the world runs on scaled time, the hack on real time.
     // Never in co-op: the world doesn't slow for one player's typing (GAME_DESIGN section 9b).
@@ -523,7 +554,9 @@ export class GameScene extends Phaser.Scene {
     this.touch.update();
     for (const rp of this.players) {
       // Each player's commands are read once per frame; only this screen's player has the touch stick.
-      rp.cmd = rp.controls.read(rp.player.typingLock, rp === this.me ? this.joystick.vector : undefined);
+      const cmd = rp.controls.read(rp.player.typingLock, rp === this.me ? this.joystick.vector : undefined);
+      // Co-op: this player stands still while their picker or menu is open (the world doesn't stop for it).
+      rp.cmd = rp === this.me && !this.acceptingInput() ? idleCommands() : cmd;
       rp.player.update(rp.cmd, gameDelta);
       // Co-op host: the guest moves their own character, so it stands where they say it is.
       const reported = rp.controls instanceof NetworkControls ? rp.controls.position : null;
@@ -541,6 +574,7 @@ export class GameScene extends Phaser.Scene {
     this.shiftCamera(delta);
     this.atms.update(gameDelta, actors);
     this.tryStartLevelUp();
+    this.queueLevelUps();
     this.spawnEnemies(this.gameTime);
     this.startHordes();
     this.topUpDensity();
@@ -645,15 +679,18 @@ export class GameScene extends Phaser.Scene {
   private onPlayerDeath() {
     if (this.dying) return;
     this.dying = true;
+    this.closeCoopModals();
     this.player.update(undefined, 0); // starts the death animation
     this.joystick.release();
     this.physics.pause();
     this.time.delayedCall(this.player.deathDurationMs, () => this.endRun());
   }
 
-  /** The cache within reach of `player`, if any. Not while they type a hack prompt (the E would be text) or during a modal. */
+  /** The cache within reach of `player`, if any. Not while they type a hack prompt (the E would be text) or have a modal open. */
   private reachableCache(player: Player): DataCache | null {
-    if (this.gameOver || this.paused || this.levelingUp || player.isDead || this.objectives.typingFor(player)) return null;
+    if (this.gameOver || player.isDead || this.objectives.typingFor(player)) return null;
+    // This screen's pause screen or picker (co-op: the teammate can still open a cache meanwhile).
+    if ((player === this.player || !this.net) && (this.paused || this.levelingUp)) return null;
     return this.caches.find((c) => c.isNear(player.x, player.y)) ?? null;
   }
 
@@ -672,16 +709,23 @@ export class GameScene extends Phaser.Scene {
   }
 
   /**
-   * Shows the cache's contents to this screen's player, whoever opened it. The cache leaves the map whether they take or
-   * discard them. Each player getting their own roll and choice comes with co-op step 7 (docs/PLAN.md).
+   * Opens a cache, whoever pressed E at it; it leaves the map whether its contents are taken or discarded. Solo: the
+   * picker shows at once and stops the run. Co-op: each player gets their own roll and choice, waiting behind Tab.
    */
   private openCache(cache: DataCache) {
-    if (this.levelingUp || this.gameOver || this.paused) return;
+    if (this.gameOver) return;
+    if (this.net) {
+      // Co-op: the cache leaves the map, and each player gets their own roll and choice, waiting behind Tab.
+      emitFx(this, ['cache', this.allCaches.indexOf(cache)]);
+      this.removeCache(cache);
+      this.choices.push({ kind: 'cache' });
+      return;
+    }
+    if (this.levelingUp || this.paused) return;
     this.levelingUp = true; // same freeze as the level-up picker
     this.joystick.release();
     this.physics.pause();
-    const locked = Object.keys(CYBERWARE).filter((id) => !account.isAvailable(id) && !this.blueprints.includes(id));
-    const contents = this.progression.rollCacheContents(locked);
+    const contents = this.rollCache();
     new CachePicker(this, contents, (take) => {
       if (take) this.applyUpgrade(contents);
       emitFx(this, ['cache', this.allCaches.indexOf(cache)]);
@@ -689,6 +733,12 @@ export class GameScene extends Phaser.Scene {
       this.levelingUp = false;
       this.physics.resume();
     });
+  }
+
+  /** What a cache holds for this screen's player: blueprints only for cyberware they don't have and nobody found this run. */
+  private rollCache(): Upgrade {
+    const locked = Object.keys(CYBERWARE).filter((id) => !account.isAvailable(id) && !this.blueprints.includes(id));
+    return this.progression.rollCacheContents(locked);
   }
 
   private removeCache(cache: DataCache) {
@@ -726,6 +776,11 @@ export class GameScene extends Phaser.Scene {
       const gained = rp.progression.addXp(enemy.stats.xp * (rp === killer ? 1 : COOP.teammateXpShare));
       if (gained === 0) continue;
       emitFx(this, ['lvl', rp.index, rp.progression.level]);
+      if (this.net) {
+        // Co-op: no picker pops up; each player opens their own with Tab when they choose (queueLevelUps).
+        this.playLevelUp(rp, rp.progression.level);
+        continue;
+      }
       if (rp === this.me) {
         this.pendingLevelUps += gained;
         this.tryStartLevelUp();
@@ -746,9 +801,90 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
+  /** Co-op: every level this screen's player has reached gets a choice in the queue (the guest's level comes from the host). */
+  private queueLevelUps() {
+    if (!this.net) return;
+    while (this.levelsQueued < this.progression.level) this.choices.push({ kind: 'level', level: ++this.levelsQueued });
+  }
+
+  /**
+   * Co-op, Tab or a tap on the HUD indicator: opens the next waiting choice, level-ups first. The world keeps running
+   * and this player stands still while it is open (no protection); Tab or Esc puts it off again.
+   */
+  private openChoice() {
+    if (!this.net || this.picker || this.gameOver || this.dying || this.paused) return;
+    const choice = this.choices.find((c) => c.kind === 'level') ?? this.choices[0];
+    if (!choice) return;
+    this.choices.splice(this.choices.indexOf(choice), 1);
+    this.levelingUp = true;
+    this.joystick.release();
+    const close = () => {
+      this.picker = null;
+      this.levelingUp = false;
+    };
+    const putOff = (c: Choice) => {
+      close();
+      this.choices.unshift(c);
+    };
+    const p = this.progression;
+    if (choice.kind === 'level') {
+      // A kept offer can go stale (a cache took that skill level since): then it is rolled again.
+      const kept = choice.offer && choice.offer.upgrades.every((u) => p.stillOffered(u)) ? choice.offer : null;
+      const offer = kept ?? { upgrades: p.rollUpgrades(), rerollsLeft: p.canReroll() ? LEVELING.rerolls : 0 };
+      this.picker = new LevelUpPicker(
+        this,
+        choice.level,
+        offer.upgrades,
+        offer.rerollsLeft,
+        (current) => (p.canReroll() ? p.rollUpgrades(LEVELING.choices, current) : null),
+        (u) => {
+          close();
+          if (u) this.takeUpgrade(u); // null = skipped: no reward
+        },
+        (o) => putOff({ ...choice, offer: o }),
+      );
+    } else {
+      const stale = !choice.contents || !p.stillOffered(choice.contents) || (choice.contents.type === 'blueprint' && this.blueprints.includes(choice.contents.cyberwareId));
+      const contents = stale ? this.rollCache() : choice.contents!;
+      this.picker = new CachePicker(
+        this,
+        contents,
+        (take) => {
+          close();
+          if (take) this.takeUpgrade(contents);
+        },
+        () => putOff({ kind: 'cache', contents }),
+      );
+    }
+  }
+
+  /**
+   * Co-op: this screen's player takes an upgrade. The guest sends it to the host, which applies it to the guest's
+   * character; skills are applied here at once too (the host's echo of them is skipped), heals and team rewards only there.
+   */
+  private takeUpgrade(u: Upgrade) {
+    if (!this.guestSync) return this.applyUpgrade(u);
+    this.net!.transport.send({ type: 'pick', upgrade: u });
+    if (u.type === 'skill') this.applyUpgrade(u);
+  }
+
+  /** Co-op: the run ended or this player died with a picker or the menu open (nothing stops the run for them). */
+  private closeCoopModals() {
+    if (!this.net) return;
+    this.picker?.destroy();
+    this.picker = null;
+    this.levelingUp = false;
+    if (this.paused) {
+      this.paused = false;
+      this.confirmingQuit = false;
+      this.pauseOverlay?.destroy();
+      this.pauseOverlay = undefined;
+    }
+  }
+
   /** Opens the picker for queued level-ups, but never in the middle of a hack input or an E hold: it waits until the player is done. */
   private tryStartLevelUp() {
-    if (this.levelingUp || this.pendingLevelUps <= 0) return; // already showing the picker; extra levels queue up
+    if (this.net || this.levelingUp || this.pendingLevelUps <= 0) return; // already showing the picker; extra levels queue up
     if (this.objectives.busyFor(this.player) || this.atms.decryptingBy(this.player)) return;
     this.levelingUp = true;
     this.joystick.release();
@@ -791,7 +927,8 @@ export class GameScene extends Phaser.Scene {
       return;
     }
     if (u.type === 'blueprint') {
-      this.blueprints.push(u.cyberwareId);
+      // Co-op: both players roll caches, so the same blueprint can come up twice.
+      if (!this.blueprints.includes(u.cyberwareId)) this.blueprints.push(u.cyberwareId);
       return;
     }
     const hpBefore = rp.player.maxHp;
@@ -969,6 +1106,11 @@ export class GameScene extends Phaser.Scene {
     this.objectiveMarker.update();
     this.poiMarker?.update();
     this.teammateMarker?.update();
+    if (this.choiceIndicator) {
+      const levels = this.choices.filter((c) => c.kind === 'level').length;
+      this.choiceIndicator.setY(this.hud.y + this.hud.height + 8);
+      this.choiceIndicator.update(levels, this.choices.length - levels, !!this.picker || this.paused);
+    }
   }
 
   /**
@@ -1081,6 +1223,7 @@ export class GameScene extends Phaser.Scene {
   private endRun(won = false, fromHost?: { bonus: number; credits: number }) {
     if (this.gameOver) return; // credits must only be banked once
     this.gameOver = true;
+    this.closeCoopModals();
     this.physics.pause();
     const bonus = fromHost?.bonus ?? this.extractionBonus(won);
     this.credits = fromHost?.credits ?? this.credits + bonus;
@@ -1123,8 +1266,8 @@ export class GameScene extends Phaser.Scene {
   private togglePause() {
     if (this.gameOver || this.levelingUp) return;
     this.paused = !this.paused;
-    // A co-op guest's pause screen covers only their own screen: the host's world runs on.
-    const freeze = !this.guestSync;
+    // Co-op: the menu covers only this screen, and the run goes on (GAME_DESIGN section 9b, no pause).
+    const freeze = !this.net;
     if (this.paused) {
       this.joystick.release();
       if (freeze) {
@@ -1150,16 +1293,26 @@ export class GameScene extends Phaser.Scene {
     const cam = this.cameras.main;
     const quitting = this.confirmingQuit;
     const lost = `${this.credits} credit${this.credits === 1 ? '' : 's'}`;
-    const message = quitting ? `QUIT TO MENU?\n\nYou lose the ${lost}\nfrom this run.` : `PAUSED\n\npress Esc or P\nor tap to resume\n\nmap seed ${this.citySeed}`;
+    const coop = !!this.net;
+    const message = quitting
+      ? `QUIT TO MENU?\n\nYou lose the ${lost}\nfrom this run${coop ? '\nand leave the room' : ''}.`
+      : coop
+        ? `MENU\n\nthe run keeps going!\npress Esc or P\nor tap to go back\n\nmap seed ${this.citySeed}`
+        : `PAUSED\n\npress Esc or P\nor tap to resume\n\nmap seed ${this.citySeed}`;
     const overlay = this.add
       .container(0, 0, [
         // Tap anywhere to resume (touch has no Esc key).
         this.add
-          .rectangle(0, 0, cam.width, cam.height, 0x05060a, 0.6)
+          .rectangle(0, 0, cam.width, cam.height, 0x05060a, coop ? 0.35 : 0.6)
           .setOrigin(0)
           .setScrollFactor(0)
           .setInteractive()
           .on('pointerdown', () => this.togglePause()),
+        // Co-op: the run goes on behind a lighter backdrop, so the menu gets a panel of its own to stay readable.
+        this.add
+          .rectangle(cam.width / 2, cam.height / 2 + 42, Math.min(440, cam.width - 24), 340, 0x0d1226, coop ? 0.92 : 0)
+          .setStrokeStyle(2, 0x2ef2ff, coop ? 0.6 : 0)
+          .setScrollFactor(0),
         this.add
           .text(cam.width / 2, cam.height / 2, message, {
             fontFamily: 'monospace',

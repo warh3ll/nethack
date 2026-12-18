@@ -92,6 +92,8 @@ export class LevelUpPicker {
   /**
    * @param reroll returns a fresh set of choices (given the current ones), or null when a reroll would show nothing new
    * @param onPick called with the chosen upgrade, or null when the player skips (no reward)
+   * @param later co-op only (the world keeps running): Tab or Esc closes the picker without choosing, handing back what
+   *   was on offer so it can be shown again as it was (reopening is no free reroll)
    */
   constructor(
     private scene: Phaser.Scene,
@@ -100,6 +102,7 @@ export class LevelUpPicker {
     rerolls: number,
     private reroll: (current: Upgrade[]) => Upgrade[] | null,
     private onPick: (u: Upgrade | null) => void,
+    private later?: (offer: { upgrades: Upgrade[]; rerollsLeft: number }) => void,
   ) {
     this.upgrades = upgrades;
     this.rerollsLeft = rerolls;
@@ -109,20 +112,28 @@ export class LevelUpPicker {
       if (Number.isInteger(i) && i >= 0 && i < this.upgrades.length) this.pick(this.upgrades[i]);
       else if (e.key === 'r' || e.key === 'R') this.doReroll();
       else if (e.key === 's' || e.key === 'S') this.pick(null);
+      else if (e.key === 'Tab' || e.key === 'Escape') this.putOff();
     };
     scene.input.keyboard!.on('keydown', this.onKey);
     this.render();
   }
 
   private pick(u: Upgrade | null) {
-    if (this.done || this.scene.time.now < this.armedAt) return;
+    if (this.done || performance.now() < this.armedAt) return;
     this.done = true;
     this.destroy();
     this.onPick(u);
   }
 
+  private putOff() {
+    // The arm delay also keeps the Tab that opened the picker from closing it again.
+    if (this.done || !this.later || performance.now() < this.armedAt) return;
+    this.destroy();
+    this.later({ upgrades: this.upgrades, rerollsLeft: this.rerollsLeft });
+  }
+
   private doReroll() {
-    if (this.done || this.rerollsLeft <= 0 || this.scene.time.now < this.armedAt) return;
+    if (this.done || this.rerollsLeft <= 0 || performance.now() < this.armedAt) return;
     const next = this.reroll(this.upgrades);
     if (!next) return;
     this.rerollsLeft--;
@@ -143,7 +154,8 @@ export class LevelUpPicker {
     const H = cam.height;
     this.root = scene.add.container(0, 0).setScrollFactor(0).setDepth(160);
 
-    const dim = scene.add.rectangle(0, 0, W, H, 0x05060a, 0.7).setOrigin(0).setScrollFactor(0).setInteractive();
+    // Co-op: the world runs on behind the picker, so it stays easier to see.
+    const dim = scene.add.rectangle(0, 0, W, H, 0x05060a, this.later ? 0.45 : 0.7).setOrigin(0).setScrollFactor(0).setInteractive();
     this.root.add(dim);
 
     const title = scene.add
@@ -164,7 +176,7 @@ export class LevelUpPicker {
 
     /** Card index the current press started on. A card is picked on release over the same card, like a button. */
     let pressed = -1;
-    this.armedAt = scene.time.now + ARM_DELAY_MS;
+    this.armedAt = performance.now() + ARM_DELAY_MS; // real time: a stutter must not swallow a deliberate press
 
     // Build the card texts first so each card can be sized to fit its text.
     const cards = upgrades.map((u, i) => {
@@ -236,6 +248,7 @@ export class LevelUpPicker {
     const labels: { text: string; color: string; run: () => void }[] = [];
     if (this.canReroll) labels.push({ text: `[R] reroll (${this.rerollsLeft})`, color: '#2ef2ff', run: () => this.doReroll() });
     labels.push({ text: '[S] skip (no reward)', color: '#8a96c0', run: () => this.pick(null) });
+    if (this.later) labels.push({ text: '[TAB] later', color: '#ffd23e', run: () => this.putOff() });
     const bw = Math.min(190, (W - gap * (labels.length + 1)) / labels.length);
     const bh = 36;
     const bx0 = W / 2 - (labels.length * bw + (labels.length - 1) * gap) / 2;

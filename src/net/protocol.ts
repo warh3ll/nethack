@@ -6,7 +6,7 @@ import type { Upgrade } from '../systems/Progression';
  * Everything the host and the guest say to each other (GAME_DESIGN section 9b). Plain data, so any transport can
  * carry it: PeerJS over the internet, or the dev BroadcastChannel between two tabs.
  */
-export type NetMessage = Hello | LobbyState | Leave | Start | GuestInput | Snapshot;
+export type NetMessage = Hello | LobbyState | Leave | Start | GuestInput | GuestPick | Snapshot;
 
 /**
  * Either way, in the lobby: this player's installed cyberware and whether they are ready. Sent on entering the lobby
@@ -42,6 +42,15 @@ export interface GuestInput extends PlayerCommands {
   type: 'input';
   x: number;
   y: number;
+}
+
+/**
+ * Guest → host: the guest chose an upgrade on their own screen (a level-up or a cache they took). The host applies it to
+ * the guest's character; skips and discards send nothing.
+ */
+export interface GuestPick {
+  type: 'pick';
+  upgrade: Upgrade;
 }
 
 /** One player as the guest needs to draw them and fill in the HUD. */

@@ -43,7 +43,9 @@ export interface GuestWorld {
   now: () => number;
   /** Run clock, credits, blueprints and whether the host's world is stopped. */
   setRunState: (s: Snapshot) => void;
-  removeCache: (index: number) => void;
+  /** A cache was opened (by either player): it leaves the map, and the guest gets their own roll and choice. */
+  cacheOpened: (index: number) => void;
+  /** The host's upgrades (the guest's own are applied as they pick them, so the host's echo of those is skipped). */
   applyUpgrade: (u: Upgrade, rp: RunPlayer) => void;
   levelUpFx: (rp: RunPlayer, level: number) => void;
   horde: (wave: number, of: number) => void;
@@ -305,14 +307,14 @@ export class GuestSync {
       }
       case 'upg': {
         const rp = players[ev[1]];
-        if (rp) this.w.applyUpgrade(ev[2], rp);
+        if (rp && rp !== this.w.me) this.w.applyUpgrade(ev[2], rp);
         break;
       }
       case 'horde':
         this.w.horde(ev[1], ev[2]);
         break;
       case 'cache':
-        this.w.removeCache(ev[1]);
+        this.w.cacheOpened(ev[1]);
         break;
       case 'wriggle':
       case 'srvErr':

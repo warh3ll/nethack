@@ -10,6 +10,7 @@ import type { NetworkControls } from './NetworkControls';
 import { packChips, packEnemies, playerNet } from './pack';
 import { NET_FX, type NetEvent, type NetFx, type Snapshot } from './protocol';
 import type { Transport } from './Transport';
+import type { Upgrade } from '../systems/Progression';
 
 /** What the host's scene hands over for the updates. */
 export interface HostWorld {
@@ -18,6 +19,8 @@ export interface HostWorld {
   players: RunPlayer[];
   enemies: Phaser.Physics.Arcade.Group;
   chips: Phaser.GameObjects.Group;
+  /** The guest chose an upgrade on their own screen (GAME_DESIGN section 9b, no pause). */
+  guestPick: (upgrade: Upgrade) => void;
   /** The rest of the run's state, read at each update. */
   state: () => Pick<Snapshot, 'clock' | 'credits' | 'blueprints' | 'frozen' | 'objectives' | 'atms' | 'factories' | 'flashes'>;
 }
@@ -66,6 +69,7 @@ export class HostSync {
     ev.on(PLAYER_HEALED, onHeal);
     const stopListening = transport.listen((msg) => {
       if (msg.type === 'input') guest.receive(msg);
+      else if (msg.type === 'pick') world.guestPick(msg.upgrade);
     });
     ev.once('shutdown', () => {
       ev.off(NET_FX, onFx);
