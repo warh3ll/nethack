@@ -76,6 +76,8 @@ export class GameScene extends Phaser.Scene {
   private me!: RunPlayer;
   private dying = false;
   private enemies!: Phaser.Physics.Arcade.Group;
+  /** Most live enemies at once: SPAWNING.maxEnemies, times COOP.swarmMultiplier in a two-player run. */
+  private enemyCap = SPAWNING.maxEnemies;
   private bullets!: Phaser.Physics.Arcade.Group;
   private enemyBullets!: Phaser.Physics.Arcade.Group;
   private chips!: Phaser.GameObjects.Group;
@@ -217,8 +219,13 @@ export class GameScene extends Phaser.Scene {
     this.nav = new Navigation(city);
     const objectiveDefs = generateRunObjectives(city);
 
+    // Dev builds only: ?p2 in the URL adds a local second player (IJKL to move, U to dash, O to interact) to test co-op rules with.
+    const devSecondPlayer = !this.net && import.meta.env.DEV && new URLSearchParams(window.location.search).has('p2');
+    // A two-player run has a bigger enemy cap (COOP.swarmMultiplier).
+    this.enemyCap = Math.round(SPAWNING.maxEnemies * (this.net || devSecondPlayer ? COOP.swarmMultiplier : 1));
+
     // Object pools: everything is created up front-ish and reused, never destroyed mid-run.
-    this.enemies = this.physics.add.group({ classType: Enemy, maxSize: SPAWNING.maxEnemies });
+    this.enemies = this.physics.add.group({ classType: Enemy, maxSize: this.enemyCap });
     this.bullets = this.physics.add.group({ classType: Bullet, maxSize: 300, runChildUpdate: true });
 
     this.enemyBullets = this.physics.add.group({ classType: EnemyBullet, maxSize: 60, runChildUpdate: true });
@@ -244,8 +251,6 @@ export class GameScene extends Phaser.Scene {
     // Tapping a cache is interact for this screen's player; E comes in through each player's commands (see update).
     for (const c of this.caches) this.cacheTouch.set(c, this.touch.tap(c.x, c.y, () => this.reachableCache(this.player) === c, () => this.me.controls.pressInteract()));
 
-    // Dev builds only: ?p2 in the URL adds a local second player (IJKL to move, U to dash, O to interact) to test co-op rules with.
-    const devSecondPlayer = !this.net && import.meta.env.DEV && new URLSearchParams(window.location.search).has('p2');
     // Co-op: player 0 is always the host and player 1 the guest, on both screens. Each brings their own cyberware.
     const { x: sx, y: sy } = city.start;
     const mate = this.net?.mateCyberware ?? [];
@@ -1020,7 +1025,8 @@ export class GameScene extends Phaser.Scene {
 
   /**
    * Target density (DENSITY): counts the swarm around each living player and opens extra spawn points ahead of them when short.
-   * Enemies near a teammate count for them too, so players standing together share one target (co-op step 8 tunes this).
+   * Enemies near a teammate count for them too, so players standing together share one target, made bigger by
+   * COOP.swarmMultiplier (coopSwarm).
    */
   private topUpDensity() {
     if (this.gameTime < this.nextDensityAt) return;
@@ -1029,8 +1035,9 @@ export class GameScene extends Phaser.Scene {
     const positions = alive.map((p) => p.player);
     const r2 = DENSITY.radius ** 2;
     const seconds = this.elapsedMs / 1000;
+    const swarm = this.coopSwarm();
     for (const rp of alive) {
-      if (this.enemies.countActive(true) + this.spawner.waiting >= SPAWNING.maxEnemies) return;
+      if (this.enemies.countActive(true) + this.spawner.waiting >= this.enemyCap) return;
       const { x, y } = rp.player;
       let nearby = this.spawner.waiting;
       for (const obj of this.enemies.getChildren()) {
@@ -1041,11 +1048,15 @@ export class GameScene extends Phaser.Scene {
       const v = (rp.player.body as Phaser.Physics.Arcade.Body).velocity;
       const speed = v.length();
       const heading = speed >= DENSITY.minSpeed ? { x: v.x / speed, y: v.y / speed } : null;
-      this.spawner.topUp(this.gameTime, x, y, heading, densityTargetAt(seconds), nearby, () => this.rollEnemyType(seconds), exitGroupAt(seconds), positions);
+      this.spawner.topUp(this.gameTime, x, y, heading, Math.round(densityTargetAt(seconds) * swarm.density), nearby, () => this.rollEnemyType(seconds), exitGroupAt(seconds), positions);
     }
   }
 
-  /** Starts the next horde once its run time comes (HORDES): alert, long flash at every spawn point near each living player, then the enemies. */
+  /**
+   * Starts the next horde once its run time comes (HORDES): alert, long flash at every spawn point near each living
+   * player, then the enemies. Co-op: each player's share shrinks when together (coopSwarm), so the pair's horde is
+   * COOP.swarmMultiplier of a solo one.
+   */
   private startHordes() {
     const wave = HORDES.waves[this.nextHorde];
     if (!wave || this.elapsedMs / 1000 < wave.atSec) return;
@@ -1053,31 +1064,53 @@ export class GameScene extends Phaser.Scene {
     const seconds = this.elapsedMs / 1000;
     const alive = this.alivePlayers();
     const positions = alive.map((p) => p.player);
+    const swarm = this.coopSwarm();
     for (const rp of alive) {
       // Still bound by the enemy cap, counting the ones already waiting behind doors.
-      const room = SPAWNING.maxEnemies - this.enemies.countActive(true) - this.spawner.waiting;
-      this.spawner.horde(this.gameTime, rp.player.x, rp.player.y, Math.min(wave.count, room), () => this.rollEnemyType(seconds), HORDES.warningMs, positions);
+      const room = this.enemyCap - this.enemies.countActive(true) - this.spawner.waiting;
+      const count = Math.round(wave.count * swarm.perPlayer);
+      this.spawner.horde(this.gameTime, rp.player.x, rp.player.y, Math.min(count, room), () => this.rollEnemyType(seconds), HORDES.warningMs, positions);
     }
     this.hordeAlert.show(this.gameTime, this.nextHorde, HORDES.waves.length);
     emitFx(this, ['horde', this.nextHorde, HORDES.waves.length]);
   }
 
-  /** Every living player has their own spawn stream at the normal rate (GAME_DESIGN section 9b). */
+  /**
+   * Co-op swarm size (GAME_DESIGN section 9b): how together the two standing players are, from 1 (within
+   * COOP.togetherWithin) to 0 (beyond COOP.apartBeyond). Together, the pair faces COOP.swarmMultiplier of a solo swarm:
+   * each player's own spawn stream and horde share shrink to `perPlayer` (half of it), and the shared density target
+   * grows to `density`. Apart, both are 1: each player faces a solo swarm. Solo, or with one player down, both are 1.
+   */
+  private coopSwarm() {
+    const alive = this.alivePlayers();
+    if (alive.length < 2) return { together: 0, perPlayer: 1, density: 1 };
+    const [a, b] = alive.map((p) => p.player);
+    const d = Phaser.Math.Distance.Between(a.x, a.y, b.x, b.y);
+    const together = Phaser.Math.Clamp((COOP.apartBeyond - d) / (COOP.apartBeyond - COOP.togetherWithin), 0, 1);
+    const m = COOP.swarmMultiplier;
+    return { together, perPlayer: Phaser.Math.Linear(1, m / 2, together), density: Phaser.Math.Linear(1, m, together) };
+  }
+
+  /**
+   * Every living player has their own spawn stream: at the normal rate when apart, less when together, so the pair
+   * faces COOP.swarmMultiplier of a solo stream (coopSwarm).
+   */
   private spawnEnemies(time: number) {
     const alive = this.alivePlayers();
     const positions = alive.map((p) => p.player);
     const seconds = this.elapsedMs / 1000;
     const interval = 1000 / spawnsPerSecond(seconds);
+    const swarm = this.coopSwarm();
     for (const rp of alive) {
       if (time < rp.nextSpawnAt) continue;
       // Hacking draws enemies in a bit faster; every factory destroyed slows the whole map down.
       // Counted from when this spawn was due (not from this frame), so frame timing doesn't slow the rate down; after a long gap it restarts from now.
       const due = time - rp.nextSpawnAt < 1000 ? rp.nextSpawnAt : time;
       const hacking = this.objectives.isHacking(rp.player);
-      rp.nextSpawnAt = due + (interval * (hacking ? HACK.spawnIntervalMultiplier : 1)) / this.factories.rateFactor;
+      rp.nextSpawnAt = due + (interval * (hacking ? HACK.spawnIntervalMultiplier : 1)) / this.factories.rateFactor / swarm.perPlayer;
 
       // Enemies behind a flashing door count towards the cap already.
-      if (this.enemies.countActive(true) + this.spawner.waiting >= SPAWNING.maxEnemies) return;
+      if (this.enemies.countActive(true) + this.spawner.waiting >= this.enemyCap) return;
       // The enemy comes out of a spawn point near this player (factories and small exits, see Spawner).
       this.spawner.request(time, rp.player.x, rp.player.y, () => this.rollEnemyType(seconds), exitGroupAt(seconds), positions);
     }

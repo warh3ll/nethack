@@ -113,6 +113,16 @@ export const COOP = {
   reviveMs: 5000,
   /** A revived player comes back with this share of their max HP. */
   reviveHpFraction: 0.3,
+  /**
+   * Bigger swarm when together (GAME_DESIGN section 9b): two players standing together face this much of a solo swarm
+   * (spawn rate, top-up density and horde size), so it never doubles. Players far apart each face a normal solo swarm of
+   * their own. A downed player doesn't count, so the one left standing faces a solo swarm. The enemy cap
+   * (SPAWNING.maxEnemies) is this much bigger in a two-player run.
+   */
+  swarmMultiplier: 1.5,
+  /** Players this close (px) count as fully together; from apartBeyond on, as fully apart; a straight line in between. */
+  togetherWithin: 600,
+  apartBeyond: 2200,
 }
 
 /** The map is a square centred on (0, 0). Straight edge to edge takes size / PLAYER.moveSpeed seconds (51 s); streets add about 30%. */
