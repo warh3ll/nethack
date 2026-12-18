@@ -56,7 +56,8 @@ export class LobbyScene extends Phaser.Scene {
     super('lobby');
   }
 
-  create(data: { join?: string; resume?: LobbyResume }) {
+  /** `notice`: a message for the first screen (the teammate left while on the results screen). */
+  create(data: { join?: string; resume?: LobbyResume; notice?: string }) {
     this.phase = 'choose';
     this.transport = null;
     this.cancelPending = null;
@@ -86,6 +87,7 @@ export class LobbyScene extends Phaser.Scene {
 
     if (data?.resume) this.linked(data.resume.transport, data.resume.role, data.resume.code);
     else if (data?.join) this.join(data.join);
+    else if (data?.notice) this.backToChoose(data.notice);
     else this.render();
   }
 

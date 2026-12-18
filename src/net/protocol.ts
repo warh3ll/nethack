@@ -6,7 +6,7 @@ import type { Upgrade } from '../systems/Progression';
  * Everything the host and the guest say to each other (GAME_DESIGN section 9b). Plain data, so any transport can
  * carry it: PeerJS over the internet, or the dev BroadcastChannel between two tabs.
  */
-export type NetMessage = Hello | LobbyState | Leave | Start | GuestInput | GuestPick | Snapshot;
+export type NetMessage = Hello | LobbyState | Leave | Start | Again | GuestInput | GuestPick | Snapshot;
 
 /**
  * Either way, in the lobby: this player's installed cyberware and whether they are ready. Sent on entering the lobby
@@ -35,6 +35,14 @@ export interface Start {
   type: 'start';
   seed: number;
   cyberware: string[];
+}
+
+/**
+ * Either way, on the results screen: this player pressed new run. Once both have, the host sends `start` and the next
+ * run begins straight away (heading for the lobby instead sends that lobby's `lobby` message, which takes the other along).
+ */
+export interface Again {
+  type: 'again';
 }
 
 /** Guest → host, every frame: the guest's commands, and where the guest's character is (the guest moves it). */

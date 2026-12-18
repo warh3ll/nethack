@@ -6,6 +6,8 @@ import { addButton } from './Button';
 export interface ResultActions {
   reboot: () => void;
   menu: () => void;
+  /** Co-op: the two button labels ([R] new run, [M] return to lobby), and a status line under them. */
+  labels?: [string, string];
 }
 
 /** Everything the end-of-run screen shows (GAME_DESIGN section 7). */
@@ -38,7 +40,7 @@ const TRACK_COLOR = 0x1a2140;
 const WIDE_WIDTH = 820;
 /** Distance is shown in metres at the same scale as the compass (10 px = 1 m). */
 const PX_PER_METRE = 10;
-const BUTTON_W = 170;
+const BUTTON_W = 210;
 const BUTTON_H = 44;
 const BUTTON_GAP = 20;
 
@@ -55,6 +57,9 @@ const css = (c: number) => Phaser.Display.Color.IntegerToColor(c).rgba;
  * Everything is laid out at its natural size in a container, which is then scaled down to fit small screens.
  */
 export class ResultsScreen {
+  /** Co-op only: what the teammate is doing ("waiting for P2", "P2 left the room"). */
+  private statusText: Phaser.GameObjects.Text | null = null;
+
   constructor(scene: Phaser.Scene, r: RunResult, actions: ResultActions) {
     const cam = scene.cameras.main;
     const accent = r.won ? WIN_COLOR : LOSE_COLOR;
@@ -136,15 +141,27 @@ export class ResultsScreen {
     }
 
     const buttonY = Math.max(sy, summaryBottom) + 20;
-    const buttonX = (contentW - BUTTON_W * 2 - BUTTON_GAP) / 2;
+    // Narrow (phone) layout: the buttons share the one column, with smaller text.
+    const bw = Math.min(BUTTON_W, (contentW - BUTTON_GAP) / 2);
+    const buttonX = (contentW - bw * 2 - BUTTON_GAP) / 2;
     const button = (x: number, label: string, run: () => void) =>
-      addButton(scene, root, { x, y: buttonY, width: BUTTON_W, height: BUTTON_H, label, color: accent, run });
-    button(buttonX, '[R] reboot', actions.reboot);
-    button(buttonX + BUTTON_W + BUTTON_GAP, '[M] main menu', actions.menu);
-    const contentH = buttonY + BUTTON_H;
+      addButton(scene, root, { x, y: buttonY, width: bw, height: BUTTON_H, label, color: accent, run, fontSize: bw < BUTTON_W ? 14 : 16 });
+    const [first, second] = actions.labels ?? ['[R] reboot', '[M] main menu'];
+    button(buttonX, first, actions.reboot);
+    button(buttonX + bw + BUTTON_GAP, second, actions.menu);
+    let contentH = buttonY + BUTTON_H;
+    if (actions.labels) {
+      this.statusText = text(contentW / 2, contentH + 14, '', SIZE - 2, HEADING_COLOR);
+      contentH += 14 + SIZE + 6;
+    }
 
     // Fit: centre, and shrink if the content is bigger than the screen.
     const fit = Math.min(1, (cam.width - 32) / contentW, (cam.height - 32) / contentH);
     root.setScale(fit).setPosition((cam.width - contentW * fit) / 2, (cam.height - contentH * fit) / 2);
+  }
+
+  /** Co-op: shows what the teammate is doing under the buttons. */
+  setStatus(message: string) {
+    this.statusText?.setText(message);
   }
 }

@@ -43,7 +43,12 @@ export class PeerTransport implements Transport {
     });
     conn.on('close', () => this.ended());
     conn.on('error', () => this.ended());
+    // Closing or reloading the tab ends the link on purpose, so the other player is told at once. Without it they would
+    // never hear (a link that just drops, such as lost Wi-Fi, is step 9 in docs/PLAN.md).
+    window.addEventListener('pagehide', this.onPageHide);
   }
+
+  private onPageHide = () => this.close();
 
   send(msg: NetMessage) {
     if (!this.closed && this.conn.open) void this.conn.send(msg);
@@ -72,6 +77,7 @@ export class PeerTransport implements Transport {
   private ended() {
     if (this.closed) return;
     this.closed = true;
+    window.removeEventListener('pagehide', this.onPageHide);
     this.peer.destroy();
     for (const l of [...this.closeListeners]) l();
   }

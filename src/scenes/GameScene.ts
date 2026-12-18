@@ -1280,17 +1280,14 @@ export class GameScene extends Phaser.Scene {
     emitFx(this, ['end', won, bonus, this.credits]);
     account.bankRun(this.credits, this.blueprints);
     this.drawHud();
-    // Co-op: both go back to the lobby, still linked (dev tabs: to the menu, where they pair up again).
-    const net = this.net;
-    const toLobby = () =>
-      net?.returnTo === 'lobby' ? this.scene.start('lobby', { resume: { role: net.role, transport: net.transport, code: net.code } }) : this.scene.start('menu');
-    const reboot = () => (net ? toLobby() : this.scene.restart());
-    const toMenu = () => (net ? toLobby() : this.scene.start('menu'));
+    const coop = this.net ? this.afterCoopRun(this.net) : null;
+    const reboot = () => (coop ? coop.again() : this.scene.restart());
+    const toMenu = () => (coop ? coop.back() : this.scene.start('menu'));
     let armed = false;
     const tapped = (go: () => void) => {
       if (armed) go();
     };
-    new ResultsScreen(this, {
+    const results = new ResultsScreen(this, {
       won,
       level: this.progression.level,
       kills: this.me.kills,
@@ -1305,12 +1302,80 @@ export class GameScene extends Phaser.Scene {
     }, {
       reboot: () => tapped(reboot),
       menu: () => tapped(toMenu),
+      labels: this.net ? ['[R] new run', this.net.returnTo === 'lobby' ? '[M] return to lobby' : '[M] main menu'] : undefined,
     });
+    coop?.show(results);
     this.joystick.release();
     this.pauseButton.setVisible(false);
     this.input.keyboard!.once('keydown-R', reboot);
     this.input.keyboard!.once('keydown-M', toMenu);
     this.time.delayedCall(RESTART_ARM_DELAY_MS, () => (armed = true));
+  }
+
+  /**
+   * Co-op results screen. New run: once both players have pressed it, the host starts the next run straight away on a
+   * new seed. Return to lobby: back to the room, and the teammate comes along (the lobby's hello takes them there).
+   * Dev tabs go to the menu instead, where they pair up again.
+   */
+  private afterCoopRun(net: NetRun) {
+    const mate = `P${(this.players.find((p) => p !== this.me)?.index ?? 1) + 1}`;
+    let results: ResultsScreen | null = null;
+    let meAgain = false;
+    let mateAgain = false;
+    let mateLeft = false;
+    let gone = false;
+    const say = (message: string) => results?.setStatus(message);
+    const leaveTo = (go: () => void) => {
+      if (gone) return;
+      gone = true;
+      go();
+    };
+    const toLobby = () =>
+      leaveTo(() =>
+        net.returnTo === 'lobby' ? this.scene.start('lobby', { resume: { role: net.role, transport: net.transport, code: net.code } }) : this.scene.start('menu'),
+      );
+    // The teammate is gone: the room is closed, so the lobby starts over (with a word on why).
+    const alone = () => leaveTo(() => (net.returnTo === 'lobby' ? this.scene.start('lobby', { notice: `${mate} left the room.` }) : this.scene.start('menu')));
+    const nextRun = (seed: number, mateCyberware: string[]) => leaveTo(() => this.scene.start('game', { net: { ...net, seed, mateCyberware } }));
+    const tryStart = () => {
+      if (net.role !== 'host' || !meAgain || !mateAgain) return;
+      const seed = pickSeed();
+      net.transport.send({ type: 'start', seed, cyberware: account.installed });
+      nextRun(seed, net.mateCyberware);
+    };
+    const stopListening = net.transport.listen((msg) => {
+      if (gone) return;
+      if (msg.type === 'again') {
+        mateAgain = true;
+        say(meAgain ? `starting...` : `${mate} wants a new run: press R`);
+        tryStart();
+      } else if (msg.type === 'start' && net.role === 'guest') {
+        nextRun(msg.seed, msg.cyberware);
+      } else if (msg.type === 'lobby' || msg.type === 'hello') {
+        // The teammate went to the lobby (dev tabs: the menu): this screen follows.
+        toLobby();
+      }
+    });
+    const stopClose = net.transport.onClose(() => {
+      mateLeft = true;
+      say(`${mate} left the room`);
+    });
+    this.events.once('shutdown', () => {
+      stopListening();
+      stopClose();
+    });
+    return {
+      show: (r: ResultsScreen) => (results = r),
+      again: () => {
+        if (mateLeft) return alone();
+        if (meAgain || gone) return;
+        meAgain = true;
+        net.transport.send({ type: 'again' });
+        say(mateAgain ? 'starting...' : `waiting for ${mate} to press new run`);
+        tryStart();
+      },
+      back: () => (mateLeft ? alone() : toLobby()),
+    };
   }
 
   private togglePause() {
