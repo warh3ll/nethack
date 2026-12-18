@@ -104,7 +104,7 @@ export class MenuScene extends Phaser.Scene {
   }
 
   private startRun() {
-    if (!this.dialog) this.scene.start('game');
+    if (!this.dialog) this.scene.start('game', {}); // {}: Phaser would otherwise hand the last run's data (a co-op link) back
   }
 
   private openCoop() {

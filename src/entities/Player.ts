@@ -188,6 +188,14 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     this.setAlpha(1);
   }
 
+  /** Co-op: this player left the run; the character leaves the map (hidden and out of the physics, not destroyed). */
+  vanish() {
+    this.setVisible(false).setVelocity(0, 0);
+    (this.body as Phaser.Physics.Arcade.Body).enable = false;
+    this.trail.length = 0;
+    this.trailGfx.clear();
+  }
+
   private playDeath() {
     if (this.deathStarted) return;
     this.deathStarted = true;

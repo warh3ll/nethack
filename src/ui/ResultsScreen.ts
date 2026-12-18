@@ -28,6 +28,8 @@ export interface RunResult {
   blueprints: string[];
   /** Damage per skill, healing and distance, shown beside the summary. */
   stats: RunStats;
+  /** Replaces the win/lose heading (co-op: the host left the run). */
+  title?: string;
 }
 
 const WIN_COLOR = '#5fe08a';
@@ -92,7 +94,7 @@ export class ResultsScreen {
       ...r.blueprints.map((name): [string, string] => [`  ${name}`, '']),
     ];
     const contentW = wide ? COL * 2 + 80 : COL;
-    text(contentW / 2, 0, r.won ? 'EXTRACTION COMPLETE' : 'SYSTEM FAILURE', 30, accent);
+    text(contentW / 2, 0, r.title ?? (r.won ? 'EXTRACTION COMPLETE' : 'SYSTEM FAILURE'), 30, accent);
     let y = 70;
     for (const [label, value] of rows) {
       text(0, y, label, SIZE, LABEL_COLOR, 0);

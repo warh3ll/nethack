@@ -75,6 +75,13 @@ export class CombatDrone {
     return getDroneStats(this.skillId, this.level);
   }
 
+  /** Co-op: the owner left the run, so what it keeps drawing goes (update is no longer called). */
+  vanish() {
+    this.disc.setVisible(false);
+    this.shadow.setVisible(false);
+    this.bar.clear();
+  }
+
   update(time: number) {
     const s = this.stats;
     const range = s.range * this.playerStats.weaponRangeMult;

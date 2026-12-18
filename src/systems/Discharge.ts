@@ -27,6 +27,11 @@ export class Discharge {
     this.gfx = scene.add.graphics().setDepth(11);
   }
 
+  /** Co-op: the owner left the run, so what it keeps drawing goes (update is no longer called). */
+  vanish() {
+    this.gfx.clear();
+  }
+
   update(time: number) {
     this.draw(time);
     if (time < this.readyAt) return;

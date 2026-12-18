@@ -59,6 +59,11 @@ export class Virus {
     return getVirusStats(this.skillId, this.level);
   }
 
+  /** Co-op: the owner left the run, so what it keeps drawing goes (update is no longer called). */
+  vanish() {
+    this.fx.clear();
+  }
+
   update(time: number) {
     const s = this.stats;
     this.now = time;

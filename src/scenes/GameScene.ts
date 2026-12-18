@@ -65,6 +65,8 @@ import { canFullscreen, toggleFullscreen } from '../ui/fullscreen';
 
 /** Ignore taps this long after the game-over screen appears, so a thumb still steering doesn't skip it. */
 const RESTART_ARM_DELAY_MS = 800;
+/** How long the "P2 LEFT THE RUN" line stays up on the host's screen. */
+const LEFT_NOTICE_MS = 5000;
 
 /** A co-op choice waiting for its player. An offer put off with Tab is kept, so reopening it is no free reroll. */
 type Choice = { kind: 'level'; level: number; offer?: { upgrades: Upgrade[]; rerollsLeft: number } } | { kind: 'cache'; contents?: Upgrade };
@@ -154,6 +156,11 @@ export class GameScene extends Phaser.Scene {
   private guestSync: GuestSync | null = null;
   /** Co-op guest: the host's world is stopped (their pause screen, level-up picker or death). */
   private hostFrozen = false;
+  /** Co-op: the teammate's tab is in the background (their game stops; when it's the host's, the run waits for them). */
+  private mateAway = false;
+  /** Co-op: the teammate left mid-run (their link closed or dropped); game time when it happened. */
+  private mateGone = false;
+  private mateGoneAt = 0;
   private spawnPoints: SpawnPoint[] = [];
   /** Every cache the run started with, in order: co-op names a cache by its place in this list. */
   private allCaches: DataCache[] = [];
@@ -172,14 +179,27 @@ export class GameScene extends Phaser.Scene {
     return this.me.progression;
   }
 
-  /** Solo: the pause screen and pickers stop the run. Co-op: nothing does (GAME_DESIGN section 9b). */
+  /**
+   * Solo rules (pause, slow motion while typing): solo, and a co-op host whose guest has left. Otherwise nothing stops
+   * or slows the run (GAME_DESIGN section 9b).
+   */
+  private get soloRules() {
+    return !this.net || this.mateGone;
+  }
+
+  /** Solo: the pause screen and pickers stop the run. Co-op: nothing does. */
   private get worldStopped() {
-    return !this.net && (this.paused || this.levelingUp);
+    return this.soloRules && (this.paused || this.levelingUp);
+  }
+
+  /** Co-op guest: the host's world isn't moving (stopped, or their tab is in the background). */
+  private get hostStill() {
+    return !!this.guestSync && (this.hostFrozen || this.mateAway);
   }
 
   /** False while input is ignored: paused, level-up picker, game over, or (co-op guest) the host's world stopped. */
   private acceptingInput() {
-    return !this.gameOver && !this.paused && !this.levelingUp && !this.hostFrozen;
+    return !this.gameOver && !this.paused && !this.levelingUp && !this.hostStill;
   }
 
   init(data?: { net?: NetRun }) {
@@ -209,6 +229,8 @@ export class GameScene extends Phaser.Scene {
     this.hostSync = null;
     this.guestSync = null;
     this.hostFrozen = false;
+    this.mateAway = false;
+    this.mateGone = false;
     const guest = this.net?.role === 'guest';
 
     createParallax(this);
@@ -335,7 +357,7 @@ export class GameScene extends Phaser.Scene {
           () => this.objectives.isComplete,
           city,
           () => this.factories.buildings,
-          () => this.players.filter((p) => p !== this.me).map((p) => p.player),
+          () => this.players.filter((p) => p !== this.me && !p.gone).map((p) => p.player),
         );
       },
       city,
@@ -401,7 +423,7 @@ export class GameScene extends Phaser.Scene {
             this,
             () => {
               const mate = this.players.find((p) => p !== this.me);
-              return mate ? { x: mate.player.x, y: mate.player.y, tag: `P${mate.index + 1}` } : null;
+              return mate && !mate.gone ? { x: mate.player.x, y: mate.player.y, tag: `P${mate.index + 1}` } : null;
             },
             this.player,
             COOP.teammateNeedleColor,
@@ -453,6 +475,18 @@ export class GameScene extends Phaser.Scene {
   private startNet() {
     const net = this.net;
     if (!net) return;
+    // Disconnects (GAME_DESIGN section 9b) and background tabs, either way.
+    const stopClose = net.transport.onClose(() => this.onMateGone());
+    const stopAway = net.transport.listen((msg) => {
+      if (msg.type === 'away') this.mateAway = msg.away;
+    });
+    const onVisibility = () => net.transport.send({ type: 'away', away: document.hidden });
+    document.addEventListener('visibilitychange', onVisibility);
+    this.events.once('shutdown', () => {
+      stopClose();
+      stopAway();
+      document.removeEventListener('visibilitychange', onVisibility);
+    });
     if (net.role === 'host') {
       this.hostSync = new HostSync(
         net.transport,
@@ -541,7 +575,7 @@ export class GameScene extends Phaser.Scene {
     const me = this.me;
     const cmd = me.controls.read(me.player.typingLock, this.joystick.vector);
     me.cmd = this.acceptingInput() ? cmd : idleCommands();
-    me.player.update(this.hostFrozen ? undefined : me.cmd, this.hostFrozen ? 0 : delta);
+    me.player.update(this.hostStill ? undefined : me.cmd, this.hostStill ? 0 : delta);
     this.objectives.tetherViewer();
     this.reviveRings.update(this.players);
     this.guestSync!.sendInput(me.cmd, me.player.x, me.player.y);
@@ -562,7 +596,7 @@ export class GameScene extends Phaser.Scene {
 
     // Slow motion while typing a hack prompt: the world runs on scaled time, the hack on real time.
     // Never in co-op: the world doesn't slow for one player's typing (GAME_DESIGN section 9b).
-    const scale = !this.net && this.objectives.typingFor(this.player) ? HACK.typingTimeScale : 1;
+    const scale = this.soloRules && this.objectives.typingFor(this.player) ? HACK.typingTimeScale : 1;
     this.applyTimeScale(scale);
     const gameDelta = delta * scale;
     this.gameTime += gameDelta;
@@ -570,6 +604,7 @@ export class GameScene extends Phaser.Scene {
     this.elapsedMs += gameDelta;
     this.touch.update();
     for (const rp of this.players) {
+      if (rp.gone) continue;
       // Each player's commands are read once per frame; only this screen's player has the touch stick.
       const cmd = rp.controls.read(rp.player.typingLock, rp === this.me ? this.joystick.vector : undefined);
       // Co-op: this player stands still while their picker or menu is open (the world doesn't stop for it).
@@ -619,7 +654,7 @@ export class GameScene extends Phaser.Scene {
   private updateRevives(deltaMs: number) {
     if (this.players.length < 2) return;
     for (const rp of this.players) {
-      if (rp.alive) {
+      if (rp.alive || rp.gone) {
         rp.reviveMs = 0;
         continue;
       }
@@ -860,9 +895,13 @@ export class GameScene extends Phaser.Scene {
     this.choices.splice(this.choices.indexOf(choice), 1);
     this.levelingUp = true;
     this.joystick.release();
+    // Under solo rules (the guest left) the picker stops the run, as in solo.
+    const freeze = this.soloRules;
+    if (freeze) this.physics.pause();
     const close = () => {
       this.picker = null;
       this.levelingUp = false;
+      if (freeze) this.physics.resume();
     };
     const putOff = (c: Choice) => {
       close();
@@ -1184,13 +1223,42 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
+  /**
+   * Co-op: the link to the teammate closed or dropped mid-run (GAME_DESIGN section 9b). The host plays on alone: the
+   * guest's character and skills leave the map, the swarm goes back to solo size, and pausing and slow motion while
+   * typing come back. The guest's run ends, and they keep the team's credits and blueprints (no extraction bonus).
+   */
+  private onMateGone() {
+    if (this.gameOver || this.mateGone) return;
+    this.mateGone = true;
+    this.mateAway = false;
+    const mate = this.players.find((p) => p !== this.me);
+    if (this.guestSync) {
+      this.endRun(false, { bonus: 0, credits: this.credits }, `P${(mate?.index ?? 0) + 1} LEFT THE RUN`);
+      return;
+    }
+    this.hostSync = null; // nobody left to send the world to
+    this.mateGoneAt = this.gameTime;
+    if (!mate) return;
+    mate.gone = true;
+    mate.reviveMs = 0;
+    mate.player.vanish();
+    for (const w of mate.weapons) if ('vanish' in w) w.vanish();
+    mate.discharge?.vanish();
+    mate.slowRing?.setVisible(false);
+  }
+
   /** Co-op: says who is down and how a revive works, under the clock. */
   private drawDownText() {
     const mate = this.players.find((p) => p !== this.me);
+    const tag = `P${(mate?.index ?? 1) + 1}`;
     const seconds = COOP.reviveMs / 1000;
     let text = '';
-    if (mate && !this.gameOver && !this.me.alive && mate.alive) text = `YOU ARE DOWN\nP${mate.index + 1} can get you up: ${seconds} s standing by you`;
-    else if (mate && !this.gameOver && !mate.alive && this.me.alive) text = `P${mate.index + 1} IS DOWN\nstand by them for ${seconds} s to get them up`;
+    if (!mate || this.gameOver) text = '';
+    else if (mate.gone) text = this.gameTime - this.mateGoneAt < LEFT_NOTICE_MS ? `${tag} LEFT THE RUN\nyou play on alone` : '';
+    else if (this.mateAway) text = this.guestSync ? `${tag}'s game is in the background\nthe run waits for them` : `${tag}'s game is in the background`;
+    else if (!this.me.alive && mate.alive) text = `YOU ARE DOWN\n${tag} can get you up: ${seconds} s standing by you`;
+    else if (!mate.alive && this.me.alive) text = `${tag} IS DOWN\nstand by them for ${seconds} s to get them up`;
     if (this.downText.text !== text) this.downText.setText(text).setColor(this.me.alive ? '#5fe08a' : '#ff2e88');
     this.downText.setPosition(this.scale.width / 2, this.clockText.y + this.clockText.height + 8);
   }
@@ -1303,7 +1371,8 @@ export class GameScene extends Phaser.Scene {
   }
 
   /** `fromHost`: a co-op guest takes the bonus and the final credits the host worked out. */
-  private endRun(won = false, fromHost?: { bonus: number; credits: number }) {
+  /** `title`: replaces the win/lose heading (the host left a co-op run). */
+  private endRun(won = false, fromHost?: { bonus: number; credits: number }, title?: string) {
     if (this.gameOver) return; // credits must only be banked once
     this.gameOver = true;
     this.closeCoopModals();
@@ -1332,6 +1401,7 @@ export class GameScene extends Phaser.Scene {
       totalCredits: account.credits,
       blueprints: this.blueprints.map((id) => CYBERWARE[id].name),
       stats: this.runStats,
+      title,
     }, {
       reboot: () => tapped(reboot),
       menu: () => tapped(toMenu),
@@ -1348,14 +1418,15 @@ export class GameScene extends Phaser.Scene {
   /**
    * Co-op results screen. New run: once both players have pressed it, the host starts the next run straight away on a
    * new seed. Return to lobby: back to the room, and the teammate comes along (the lobby's hello takes them there).
-   * Dev tabs go to the menu instead, where they pair up again.
+   * Dev tabs go to the menu instead, where they pair up again. Once the teammate has left, new run is a solo run and
+   * return to lobby opens a fresh lobby.
    */
   private afterCoopRun(net: NetRun) {
     const mate = `P${(this.players.find((p) => p !== this.me)?.index ?? 1) + 1}`;
     let results: ResultsScreen | null = null;
     let meAgain = false;
     let mateAgain = false;
-    let mateLeft = false;
+    let mateLeft = net.transport.closed;
     let gone = false;
     const say = (message: string) => results?.setStatus(message);
     const leaveTo = (go: () => void) => {
@@ -1389,18 +1460,22 @@ export class GameScene extends Phaser.Scene {
         toLobby();
       }
     });
+    const leftNote = `${mate} left the room: a new run is solo`;
     const stopClose = net.transport.onClose(() => {
       mateLeft = true;
-      say(`${mate} left the room`);
+      say(leftNote);
     });
     this.events.once('shutdown', () => {
       stopListening();
       stopClose();
     });
     return {
-      show: (r: ResultsScreen) => (results = r),
+      show: (r: ResultsScreen) => {
+        results = r;
+        if (mateLeft) say(leftNote);
+      },
       again: () => {
-        if (mateLeft) return alone();
+        if (mateLeft) return leaveTo(() => this.scene.start('game', {}));
         if (meAgain || gone) return;
         meAgain = true;
         net.transport.send({ type: 'again' });
@@ -1415,7 +1490,7 @@ export class GameScene extends Phaser.Scene {
     if (this.gameOver || this.levelingUp) return;
     this.paused = !this.paused;
     // Co-op: the menu covers only this screen, and the run goes on (GAME_DESIGN section 9b, no pause).
-    const freeze = !this.net;
+    const freeze = this.soloRules;
     if (this.paused) {
       this.joystick.release();
       if (freeze) {
@@ -1441,9 +1516,11 @@ export class GameScene extends Phaser.Scene {
     const cam = this.cameras.main;
     const quitting = this.confirmingQuit;
     const lost = `${this.credits} credit${this.credits === 1 ? '' : 's'}`;
-    const coop = !!this.net;
+    const coop = !this.soloRules;
+    const mateTag = `P${(this.players.find((p) => p !== this.me)?.index ?? 1) + 1}`;
+    const leaving = this.guestSync ? `${mateTag} plays on alone` : `the run ends for ${mateTag}`;
     const message = quitting
-      ? `QUIT TO MENU?\n\nYou lose the ${lost}\nfrom this run${coop ? '\nand leave the room' : ''}.`
+      ? `QUIT TO MENU?\n\nYou lose the ${lost}\nfrom this run${coop ? `,\nand ${leaving}` : ''}.`
       : coop
         ? `MENU\n\nthe run keeps going!\npress Esc or P\nor tap to go back\n\nmap seed ${this.citySeed}`
         : `PAUSED\n\npress Esc or P\nor tap to resume\n\nmap seed ${this.citySeed}`;
@@ -1496,7 +1573,7 @@ export class GameScene extends Phaser.Scene {
     // The pause outlives the scene change unless it is released here.
     this.time.paused = false;
     this.tweens.resumeAll();
-    // Co-op: quitting mid-run leaves the room too (what the teammate's run does then is step 9 in docs/PLAN.md).
+    // Co-op: quitting mid-run leaves the room too: the host plays on alone, or the guest's run ends (onMateGone).
     this.net?.transport.close();
     this.scene.start('menu');
   }

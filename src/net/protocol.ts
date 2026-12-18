@@ -6,7 +6,7 @@ import type { Upgrade } from '../systems/Progression';
  * Everything the host and the guest say to each other (GAME_DESIGN section 9b). Plain data, so any transport can
  * carry it: PeerJS over the internet, or the dev BroadcastChannel between two tabs.
  */
-export type NetMessage = Hello | LobbyState | Leave | Start | Again | GuestInput | GuestPick | Snapshot;
+export type NetMessage = Hello | LobbyState | Leave | Start | Again | Away | Ping | GuestInput | GuestPick | Snapshot;
 
 /**
  * Either way, in the lobby: this player's installed cyberware and whether they are ready. Sent on entering the lobby
@@ -43,6 +43,23 @@ export interface Start {
  */
 export interface Again {
   type: 'again';
+}
+
+/**
+ * Either way, during a run: this player's tab went to the background (or came back). A hidden tab's game stops, so
+ * when it is the host's, the whole run waits for them; the other screen says why.
+ */
+export interface Away {
+  type: 'away';
+  away: boolean;
+}
+
+/**
+ * Either way, every COOP.pingMs (PeerJS only): keeps a quiet link alive, so one that has dropped can be told apart.
+ * Each ping is answered with a pong, so a background tab whose timers have slowed right down is still heard.
+ */
+export interface Ping {
+  type: 'ping' | 'pong';
 }
 
 /** Guest → host, every frame: the guest's commands, and where the guest's character is (the guest moves it). */

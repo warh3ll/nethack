@@ -21,7 +21,7 @@ export class ReviveRings {
     if (players.length < 2) return;
     const pulse = 0.45 + 0.25 * Math.sin(this.scene.time.now / 180);
     for (const rp of players) {
-      if (rp.alive) continue;
+      if (rp.alive || rp.gone) continue;
       const { x, y } = rp.player;
       const r = COOP.reviveRadius;
       g.fillStyle(COLOR, 0.08).fillCircle(x, y, r);

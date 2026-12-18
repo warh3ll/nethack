@@ -123,6 +123,13 @@ export const COOP = {
   /** Players this close (px) count as fully together; from apartBeyond on, as fully apart; a straight line in between. */
   togetherWithin: 600,
   apartBeyond: 2200,
+  /**
+   * Disconnects (GAME_DESIGN section 9b): each side pings this often (ms), and a link with nothing heard for
+   * linkTimeoutMs counts as dropped (lost Wi-Fi, a crashed tab). Then the guest leaving means the host plays on alone,
+   * and the host leaving ends the run for the guest, who keeps its credits and blueprints.
+   */
+  pingMs: 1000,
+  linkTimeoutMs: 10000,
 }
 
 /** The map is a square centred on (0, 0). Straight edge to edge takes size / PLAYER.moveSpeed seconds (51 s); streets add about 30%. */

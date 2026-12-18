@@ -32,20 +32,33 @@ export function joinLink(code: string) {
 export class PeerTransport implements Transport {
   private listeners = new Set<(msg: NetMessage) => void>();
   private closeListeners = new Set<() => void>();
-  private closed = false;
+  closed = false;
+  /** When anything last came in (a ping at least every COOP.pingMs while the other side is there). */
+  private lastHeard = performance.now();
+  private keepalive: ReturnType<typeof setInterval>;
 
   constructor(
     private peer: Peer,
     private conn: DataConnection,
   ) {
     conn.on('data', (data) => {
-      for (const l of [...this.listeners]) l(data as NetMessage);
+      this.lastHeard = performance.now();
+      const msg = data as NetMessage;
+      if (msg.type === 'ping') this.send({ type: 'pong' });
+      if (msg.type === 'ping' || msg.type === 'pong') return;
+      for (const l of [...this.listeners]) l(msg);
     });
     conn.on('close', () => this.ended());
     conn.on('error', () => this.ended());
-    // Closing or reloading the tab ends the link on purpose, so the other player is told at once. Without it they would
-    // never hear (a link that just drops, such as lost Wi-Fi, is step 9 in docs/PLAN.md).
+    // Closing or reloading the tab ends the link on purpose, so the other player is told at once.
     window.addEventListener('pagehide', this.onPageHide);
+    // A link that just drops (lost Wi-Fi, a crashed tab) says nothing: pings keep a quiet link alive, so silence for
+    // COOP.linkTimeoutMs means the other side is gone. A background tab's timers can slow to once a minute, but it
+    // still answers the other side's pings (see Ping).
+    this.keepalive = setInterval(() => {
+      if (performance.now() - this.lastHeard > COOP.linkTimeoutMs) this.close();
+      else this.send({ type: 'ping' });
+    }, COOP.pingMs);
   }
 
   private onPageHide = () => this.close();
@@ -77,6 +90,7 @@ export class PeerTransport implements Transport {
   private ended() {
     if (this.closed) return;
     this.closed = true;
+    clearInterval(this.keepalive);
     window.removeEventListener('pagehide', this.onPageHide);
     this.peer.destroy();
     for (const l of [...this.closeListeners]) l();

@@ -22,7 +22,7 @@ export class Shadows {
   update() {
     if (!SHADOWS.enabled) return;
     let used = 0;
-    for (const p of this.players) used = this.place(used, p.x, p.y, PLAYER.radius, PLAYER.radius + SHADOWS.playerFeet);
+    for (const p of this.players) if (p.visible) used = this.place(used, p.x, p.y, PLAYER.radius, PLAYER.radius + SHADOWS.playerFeet);
     for (const e of this.enemies.getChildren() as Enemy[]) {
       if (e.active) used = this.place(used, e.x, e.y, e.stats.radius, e.stats.radius * SHADOWS.feet);
     }

@@ -29,6 +29,8 @@ export class RunPlayer {
   kills = 0;
   /** Game time of this player's next swarm spawn: every player has their own stream. */
   nextSpawnAt = 0;
+  /** Co-op: this player left the run (their link closed or dropped). Gone players count as neither standing nor down. */
+  gone = false;
   /** Co-op: how long a standing teammate has been in this downed player's revive ring (ms). */
   reviveMs = 0;
   /** This frame's commands, read once at the start of the frame. */
@@ -51,6 +53,6 @@ export class RunPlayer {
   }
 
   get alive() {
-    return !this.player.isDead;
+    return !this.player.isDead && !this.gone;
   }
 }

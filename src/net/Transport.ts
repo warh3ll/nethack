@@ -9,6 +9,8 @@ export interface Transport {
   onClose(listener: () => void): () => void;
   /** Ends the link from this side. */
   close(): void;
+  /** True once the link is gone, either way. */
+  readonly closed: boolean;
 }
 
 /**
@@ -19,6 +21,8 @@ export interface Transport {
 export class BroadcastTransport implements Transport {
   private channel = new BroadcastChannel('nethack-dev-coop');
   private listeners = new Set<(msg: NetMessage) => void>();
+  /** Two tabs of one browser never lose each other. */
+  readonly closed = false;
 
   constructor(private side: 'host' | 'guest') {
     this.channel.onmessage = (ev: MessageEvent<{ from: string; msg: NetMessage }>) => {
