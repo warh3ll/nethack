@@ -1,7 +1,9 @@
 import Phaser from 'phaser';
 import { getEmpStats } from '../data/skills';
+import { emitFx } from '../net/protocol';
 import type { PlayerStats } from '../systems/Progression';
 import type { Enemy } from './Enemy';
+import type { SkillOwner } from './Player';
 
 const COLOR = 0x2ef2ff;
 
@@ -20,7 +22,7 @@ export class EmpShock {
 
   constructor(
     readonly skillId: string,
-    private owner: Phaser.GameObjects.Components.Transform,
+    private owner: SkillOwner,
     private enemies: Phaser.Physics.Arcade.Group,
     private playerStats: PlayerStats,
     private scene: Phaser.Scene,
@@ -45,12 +47,14 @@ export class EmpShock {
     const damage = s.damage * this.playerStats.damageMult;
     for (const e of hit) {
       e.stun(time, s.stunMs);
-      if (e.takeDamage(damage, true, this.skillId)) this.onKill(e);
+      if (e.takeDamage(damage, true, this.skillId, true, this.owner.index)) this.onKill(e);
     }
     this.playRing(s.radius);
   }
 
-  private playRing(radius: number) {
+  /** The pulse's ring, from the owner out to `radius`. Public for the co-op guest, which plays it from the host's events. */
+  playRing(radius: number) {
+    emitFx(this.scene, ['emp', this.owner.index, this.skillId, radius]);
     let ring = this.ringPool.find((r) => !r.visible);
     if (!ring) {
       ring = this.scene.add.circle(0, 0, 1, COLOR, 0.12).setStrokeStyle(3, COLOR).setDepth(6);

@@ -7,7 +7,7 @@ import type { Player } from '../entities/Player';
 const DEPTH = -1;
 
 /**
- * Blob shadows for the player and every active enemy, from a pool of images that is reused and never destroyed.
+ * Blob shadows for the players and every active enemy, from a pool of images that is reused and never destroyed.
  * They sit still under the feet (see SHADOWS in balance.ts).
  */
 export class Shadows {
@@ -15,13 +15,14 @@ export class Shadows {
 
   constructor(
     private scene: Phaser.Scene,
-    private player: Player,
+    private players: Player[],
     private enemies: Phaser.Physics.Arcade.Group,
   ) {}
 
   update() {
     if (!SHADOWS.enabled) return;
-    let used = this.place(0, this.player.x, this.player.y, PLAYER.radius, PLAYER.radius + SHADOWS.playerFeet);
+    let used = 0;
+    for (const p of this.players) if (p.visible) used = this.place(used, p.x, p.y, PLAYER.radius, PLAYER.radius + SHADOWS.playerFeet);
     for (const e of this.enemies.getChildren() as Enemy[]) {
       if (e.active) used = this.place(used, e.x, e.y, e.stats.radius, e.stats.radius * SHADOWS.feet);
     }

@@ -84,6 +84,52 @@ export const MINIMAP = {
   cacheColor: 0x2ef2ff,
   extractionColor: 0x5fe08a,
   playerColor: 0xffffff,
+  /** The teammate's arrow in a co-op run. */
+  teammateColor: 0xff7ad9,
+}
+
+/** Online co-op (GAME_DESIGN section 9b). Only used when a run has more than one player. */
+export const COOP = {
+  /** Share of a kill's XP that the teammate of the killer gets (the killer gets all of it), at any distance. */
+  teammateXpShare: 0.5,
+  /** Tint that tells the second player's character apart (placeholder until there is art for it). */
+  teammateTint: 0xff9ae6,
+  /** Compass needle pointing at the teammate while they are off screen. */
+  teammateNeedleColor: 0xff7ad9,
+  /** How often the host sends the world's state to the guest. More is smoother but costs bandwidth. */
+  snapshotsPerSecond: 20,
+  /** The guest shows the world this far in the past, so there is always a newer update to move things towards. */
+  interpolationDelayMs: 100,
+  /** Letters in a room code (from an alphabet without look-alikes such as O and 0). */
+  roomCodeLength: 5,
+  /** Joining gives up after this long without reaching the room. */
+  joinTimeoutMs: 15000,
+  /**
+   * Downed and revive (GAME_DESIGN section 9b): at 0 HP a player goes down instead of dying. A standing teammate within
+   * this distance (px, centre to centre) of them for reviveMs raises them. Leaving the ring starts the revive over;
+   * taking damage doesn't. No bleed-out: a downed player waits as long as it takes. The run is lost when both are down.
+   */
+  reviveRadius: 30,
+  reviveMs: 5000,
+  /** A revived player comes back with this share of their max HP. */
+  reviveHpFraction: 0.3,
+  /**
+   * Bigger swarm when together (GAME_DESIGN section 9b): two players standing together face this much of a solo swarm
+   * (spawn rate, top-up density and horde size), so it never doubles. Players far apart each face a normal solo swarm of
+   * their own. A downed player doesn't count, so the one left standing faces a solo swarm. The enemy cap
+   * (SPAWNING.maxEnemies) is this much bigger in a two-player run.
+   */
+  swarmMultiplier: 1.5,
+  /** Players this close (px) count as fully together; from apartBeyond on, as fully apart; a straight line in between. */
+  togetherWithin: 600,
+  apartBeyond: 2200,
+  /**
+   * Disconnects (GAME_DESIGN section 9b): each side pings this often (ms), and a link with nothing heard for
+   * linkTimeoutMs counts as dropped (lost Wi-Fi, a crashed tab). Then the guest leaving means the host plays on alone,
+   * and the host leaving ends the run for the guest, who keeps its credits and blueprints.
+   */
+  pingMs: 1000,
+  linkTimeoutMs: 10000,
 }
 
 /** The map is a square centred on (0, 0). Straight edge to edge takes size / PLAYER.moveSpeed seconds (51 s); streets add about 30%. */

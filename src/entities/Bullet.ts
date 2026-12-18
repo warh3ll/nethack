@@ -2,11 +2,16 @@ import Phaser from 'phaser';
 import { Enemy } from './Enemy';
 import { insideMap } from './MapWall';
 
+/** Scene event fired for every shot: (x, y, angle, speed, pierce, range, texture, skillId, owner). Co-op sends it to the guest. */
+export const BULLET_FIRED = 'bullet-fired';
+
 /** Pooled projectile. */
 export class Bullet extends Phaser.Physics.Arcade.Image {
   damage = 0;
   /** The skill that fired this (its colour tints the damage numbers). */
   skillId = '';
+  /** Index of the player whose skill fired it (kills, XP and run stats go to them). */
+  owner = 0;
   pierceLeft = 0;
   private maxDistance = 0;
   private startX = 0;
@@ -14,7 +19,7 @@ export class Bullet extends Phaser.Physics.Arcade.Image {
   /** Enemies already hit by this bullet, so a piercing bullet can't hit the same one twice. */
   private hit = new Set<Enemy>();
 
-  fire(x: number, y: number, angle: number, speed: number, damage: number, pierce: number, range: number, texture: string, skillId: string) {
+  fire(x: number, y: number, angle: number, speed: number, damage: number, pierce: number, range: number, texture: string, skillId: string, owner = 0) {
     this.setTexture(texture);
     this.enableBody(true, x, y, true, true);
     this.setRotation(angle);
@@ -22,11 +27,13 @@ export class Bullet extends Phaser.Physics.Arcade.Image {
     this.scene.physics.velocityFromRotation(angle, speed, this.body!.velocity);
     this.damage = damage;
     this.skillId = skillId;
+    this.owner = owner;
     this.pierceLeft = pierce;
     this.maxDistance = range;
     this.startX = x;
     this.startY = y;
     this.hit.clear();
+    this.scene.events.emit(BULLET_FIRED, x, y, angle, speed, pierce, range, texture, skillId, owner);
   }
 
   /** Called on overlap. Returns false if this enemy was already hit by this bullet. */

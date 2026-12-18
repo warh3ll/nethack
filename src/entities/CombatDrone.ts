@@ -4,6 +4,7 @@ import { lit } from '../systems/Lighting';
 import type { PlayerStats } from '../systems/Progression';
 import type { Bullet } from './Bullet';
 import type { Enemy } from './Enemy';
+import type { SkillOwner } from './Player';
 
 /** Look and feel of the drone (cosmetic, not balance). */
 const FX = {
@@ -45,10 +46,12 @@ export class CombatDrone {
   private shadow: Phaser.GameObjects.Image;
   private bar: Phaser.GameObjects.Graphics;
   private barShown = false;
+  /** 0..1 while reloading, -1 otherwise (co-op: sent to the guest). */
+  private reload = -1;
 
   constructor(
     readonly skillId: string,
-    private owner: Phaser.GameObjects.Components.Transform,
+    private owner: SkillOwner,
     private enemies: Phaser.Physics.Arcade.Group,
     private bullets: Phaser.Physics.Arcade.Group,
     private playerStats: PlayerStats,
@@ -72,14 +75,25 @@ export class CombatDrone {
     return getDroneStats(this.skillId, this.level);
   }
 
+  /** Co-op: the owner left the run, so what it keeps drawing goes (update is no longer called). */
+  vanish() {
+    this.disc.setVisible(false);
+    this.shadow.setVisible(false);
+    this.bar.clear();
+  }
+
   update(time: number) {
     const s = this.stats;
     const range = s.range * this.playerStats.weaponRangeMult;
     this.move(time, s.leashRadius, range);
     this.draw(time);
 
+    this.reload = -1;
     if (this.reloadingUntil >= 0) {
-      if (time < this.reloadingUntil) return this.drawBar((time - (this.reloadingUntil - s.reloadMs)) / s.reloadMs);
+      if (time < this.reloadingUntil) {
+        this.reload = (time - (this.reloadingUntil - s.reloadMs)) / s.reloadMs;
+        return this.drawBar(this.reload);
+      }
       this.reloadingUntil = -1;
       this.ammo = s.magazine;
       this.clearBar();
@@ -98,12 +112,26 @@ export class CombatDrone {
     while (time >= this.nextFireAt && this.ammo > 0 && fired < FX.maxPerFrame) {
       const b = this.bullets.get() as Bullet | null;
       if (!b) break; // pool exhausted
-      b.fire(this.x, this.y, angle, s.projectileSpeed, damage, 0, range, `bullet-${this.skillId}`, this.skillId);
+      b.fire(this.x, this.y, angle, s.projectileSpeed, damage, 0, range, `bullet-${this.skillId}`, this.skillId, this.owner.index);
       this.nextFireAt += s.cooldownMs;
       this.ammo--;
       fired++;
     }
     if (this.ammo <= 0) this.reloadingUntil = time + s.reloadMs;
+  }
+
+  /** Co-op: where the drone is and how far its reload has come (-1 when not reloading), for the guest to draw. */
+  netState(): number[] {
+    return [Math.round(this.x), Math.round(this.y), this.reload];
+  }
+
+  /** Co-op guest: puts the drone where the host has it. */
+  applyRemote(x: number, y: number, reload: number, time: number) {
+    this.x = x;
+    this.y = y;
+    this.draw(time);
+    if (reload >= 0) this.drawBar(reload);
+    else this.clearBar();
   }
 
   /** Hovers at the player, pushed up to `leash` px towards the nearest enemy (less if a building is in the way). */

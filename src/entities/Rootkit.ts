@@ -1,7 +1,9 @@
 import Phaser from 'phaser';
 import { getRootkitStats } from '../data/skills';
+import { emitFx } from '../net/protocol';
 import type { PlayerStats } from '../systems/Progression';
 import { ENEMY_KILLED, type Enemy } from './Enemy';
+import type { SkillOwner } from './Player';
 
 const COLOR = 0xff5a7a;
 const SMOKE_COLOR = 0x3a3446;
@@ -43,7 +45,7 @@ export class Rootkit {
 
   constructor(
     readonly skillId: string,
-    private owner: Phaser.GameObjects.Components.Transform,
+    private owner: SkillOwner,
     private enemies: Phaser.Physics.Arcade.Group,
     private playerStats: PlayerStats,
     private scene: Phaser.Scene,
@@ -145,7 +147,7 @@ export class Rootkit {
       if (!o.active || o.hijacked) continue;
       const reach = e.stats.radius + o.stats.radius + 4;
       if (Phaser.Math.Distance.Between(e.x, e.y, o.x, o.y) > reach) continue;
-      if (o.takeDamage(damage, true, this.skillId)) this.onKill(o);
+      if (o.takeDamage(damage, true, this.skillId, true, this.owner.index)) this.onKill(o);
     }
   }
 
@@ -165,7 +167,7 @@ export class Rootkit {
     const e = h.enemy;
     const { x, y } = e;
     this.release(h);
-    if (e.takeDamage(e.hp, false, this.skillId, false)) this.onKill(e);
+    if (e.takeDamage(e.hp, false, this.skillId, false, this.owner.index)) this.onKill(e);
     this.blast(x, y, damage, radius);
   }
 
@@ -174,7 +176,7 @@ export class Rootkit {
     for (const obj of this.enemies.getChildren()) {
       const o = obj as Enemy;
       if (!o.active || o.hijacked || Phaser.Math.Distance.Between(x, y, o.x, o.y) > radius) continue;
-      if (o.takeDamage(damage, true, this.skillId)) this.onKill(o);
+      if (o.takeDamage(damage, true, this.skillId, true, this.owner.index)) this.onKill(o);
     }
     this.playBoom(x, y, radius);
   }
@@ -195,7 +197,8 @@ export class Rootkit {
   }
 
   /** Cosmetic: a quick bright flash on the enemy at the moment it is hijacked. */
-  private playFlash(x: number, y: number) {
+  playFlash(x: number, y: number) {
+    emitFx(this.scene, ['rkFlash', this.owner.index, this.skillId, x, y]);
     let flash = this.flashPool.find((f) => !f.visible);
     if (!flash) {
       flash = this.scene.add.circle(0, 0, FX.flashRadius, 0xffffff, 0.9).setStrokeStyle(3, COLOR).setDepth(7);
@@ -206,7 +209,8 @@ export class Rootkit {
   }
 
   /** Cosmetic: one smoke puff that rises, grows and fades. Together they make a plume over the enemy. */
-  private playSmoke(x: number, y: number) {
+  playSmoke(x: number, y: number) {
+    emitFx(this.scene, ['rkSmoke', this.owner.index, this.skillId, x, y]);
     let puff = this.smokePool.find((p) => !p.visible);
     if (!puff) {
       puff = this.scene.add.circle(0, 0, FX.puffRadius, SMOKE_COLOR).setDepth(7);
@@ -226,7 +230,8 @@ export class Rootkit {
     });
   }
 
-  private playBoom(x: number, y: number, radius: number) {
+  playBoom(x: number, y: number, radius: number) {
+    emitFx(this.scene, ['rkBoom', this.owner.index, this.skillId, x, y, radius]);
     let ring = this.boomPool.find((r) => !r.visible);
     if (!ring) {
       ring = this.scene.add.circle(0, 0, 1, COLOR, 0.25).setStrokeStyle(3, COLOR).setDepth(6);

@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
-import type { Enemy } from '../entities/Enemy';
 import type { Player } from '../entities/Player';
+import { emitFx } from '../net/protocol';
 
 const FLASH_COLOR = 0xffffff;
 const FLASH_ALPHA = 0.4;
@@ -51,8 +51,9 @@ export class DefensiveMatrixFx {
   }
 
   /** Spikes out of the player through the enemy that touched them: one long, two short on either side. */
-  spike(enemy: Enemy) {
+  spike(enemy: { x: number; y: number }) {
     const { x, y } = this.player;
+    emitFx(this.scene, ['spike', this.player.index, Math.round(enemy.x), Math.round(enemy.y)]);
     const angle = Phaser.Math.Angle.Between(x, y, enemy.x, enemy.y);
     const reach = Math.max(Phaser.Math.Distance.Between(x, y, enemy.x, enemy.y) - SPIKE_START + SPIKE_OVERSHOOT, SPIKE_MIN_LENGTH);
     this.playSpike(angle, reach);

@@ -1,6 +1,9 @@
 import Phaser from 'phaser';
 import { insideMap } from './MapWall';
 
+/** Scene event fired for every enemy shot: (x, y, angle, speed, range). Co-op sends it to the guest. */
+export const ENEMY_BULLET_FIRED = 'enemy-bullet-fired';
+
 /** Pooled projectile fired by an enemy (the Goon). Hurts the player, passes through other enemies. */
 export class EnemyBullet extends Phaser.Physics.Arcade.Image {
   damage = 0;
@@ -20,6 +23,7 @@ export class EnemyBullet extends Phaser.Physics.Arcade.Image {
     this.maxDistance = range;
     this.startX = x;
     this.startY = y;
+    this.scene.events.emit(ENEMY_BULLET_FIRED, x, y, angle, speed, range);
   }
 
   /** Called every frame by its group (runChildUpdate). */

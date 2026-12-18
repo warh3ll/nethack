@@ -46,6 +46,11 @@ export class TouchInteract {
     return this.add(x, y, 'hold', enabled);
   }
 
+  /** True while any hold target is held: holding an object counts as holding the interact key. */
+  get anyHeld() {
+    return this.entries.some((e) => e.mode === 'hold' && e.pointerId !== null);
+  }
+
   /** Call every frame: switches targets on and off, and lets go of holds whose target switched off. */
   update() {
     for (const e of this.entries) {

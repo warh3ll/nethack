@@ -37,8 +37,15 @@ export class CameraHack {
   waitMs = 0;
   private pin = makePin();
 
-  /** @param speed multiplier on how fast the worm hold fills (cyberware). Typing is up to the player. */
-  constructor(private speed = 1) {}
+  /** Co-op: the state the guest needs to show this pole's hack. */
+  toNet(): unknown[] {
+    return [this.step, this.holdMs, this.typed, this.waitMs, this.pin];
+  }
+
+  /** Co-op guest: takes over the host's state. */
+  fromNet(n: unknown[]) {
+    [this.step, this.holdMs, this.typed, this.waitMs, this.pin] = n as [CameraStep, number, number, number, string];
+  }
 
   /** What to type at this step. Empty when nothing needs typing. */
   get text() {
@@ -79,13 +86,14 @@ export class CameraHack {
     this.holdMs = 0;
   }
 
-  update(deltaMs: number, held: boolean, inRange: boolean) {
+  /** `speed`: multiplier on the hold and the waits (hack-speed cyberware of whoever is at the pole). Typing is up to the player. */
+  update(deltaMs: number, held: boolean, inRange: boolean, speed = 1) {
     if (this.waiting) {
-      if (inRange) this.waitMs = Math.max(0, this.waitMs - deltaMs * this.speed);
+      if (inRange) this.waitMs = Math.max(0, this.waitMs - deltaMs * speed);
       return;
     }
     if (this.step !== 'worm') return;
-    this.holdMs = held && inRange ? this.holdMs + deltaMs * this.speed : 0;
+    this.holdMs = held && inRange ? this.holdMs + deltaMs * speed : 0;
     if (this.holdMs >= CAMERA_POLE.holdMs) {
       this.holdMs = 0;
       this.step = 'pin';

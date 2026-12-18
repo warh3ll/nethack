@@ -138,6 +138,15 @@ export class Progression {
     return options
   }
 
+  /**
+   * Whether `u` could still be taken. Co-op choices wait until the player opens them, so an offer shown earlier and put
+   * off can go stale (that skill level taken since, or its slot group full).
+   */
+  stillOffered(u: Upgrade): boolean {
+    if (u.type !== 'skill') return true
+    return this.offerPool().some((o) => o.type === 'skill' && o.skillId === u.skillId && o.toLevel === u.toLevel)
+  }
+
   /** Random distinct upgrade choices. On a reroll, pass the previous choices: those are only repeated if the pool is too small. */
   rollUpgrades(count = LEVELING.choices, previous: Upgrade[] = []): Upgrade[] {
     const options = this.offerPool()

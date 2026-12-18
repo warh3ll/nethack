@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 import { CYBER_COLOR, CYBER_FX, type CyberEffects } from '../data/cyberware';
 import type { Enemy } from '../entities/Enemy';
+import { emitFx } from '../net/protocol';
 
 /** Source id for damage and kills, so the run stats and damage numbers name the piece. */
 const SOURCE = 'dischargePlates';
@@ -16,14 +17,19 @@ export class Discharge {
   private arcs: { x: number; y: number; at: number }[] = [];
 
   constructor(
-    scene: Phaser.Scene,
-    private player: { x: number; y: number },
+    private scene: Phaser.Scene,
+    private player: { x: number; y: number; index: number },
     private enemies: Phaser.Physics.Arcade.Group,
     private cfg: NonNullable<CyberEffects['discharge']>,
     /** Called for each enemy the zap kills (XP and the kill count). */
     private onKill: (e: Enemy) => void,
   ) {
     this.gfx = scene.add.graphics().setDepth(11);
+  }
+
+  /** Co-op: the owner left the run, so what it keeps drawing goes (update is no longer called). */
+  vanish() {
+    this.gfx.clear();
   }
 
   update(time: number) {
@@ -35,16 +41,22 @@ export class Discharge {
     );
     if (inRange.length === 0) return;
     this.readyAt = time + this.cfg.cooldownMs;
+    emitFx(this.scene, ['zap', this.player.index, inRange.flatMap((e) => [Math.round(e.x), Math.round(e.y)])]);
     for (const e of inRange) {
       this.arcs.push({ x: e.x, y: e.y, at: time });
       // Flat damage (not boosted by OverClock). Stun-immune enemies (stunMultiplier 0) only take the damage.
-      if (e.takeDamage(this.cfg.damage, true, SOURCE)) this.onKill(e);
+      if (e.takeDamage(this.cfg.damage, true, SOURCE, true, this.player.index)) this.onKill(e);
       else e.stun(time, this.cfg.stunMs);
     }
   }
 
+  /** Co-op guest: arcs to these points (x, y, one after another), as zapped on the host. */
+  addArcs(points: number[], time: number) {
+    for (let i = 0; i + 1 < points.length; i += 2) this.arcs.push({ x: points[i], y: points[i + 1], at: time });
+  }
+
   /** Jagged lightning from the player to each zapped enemy, fading out. */
-  private draw(time: number) {
+  draw(time: number) {
     this.gfx.clear();
     this.arcs = this.arcs.filter((a) => time - a.at < CYBER_FX.dischargeFxMs);
     const j = CYBER_FX.dischargeJitter;

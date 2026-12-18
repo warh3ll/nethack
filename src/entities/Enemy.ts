@@ -7,10 +7,16 @@ import type { FlowField, Navigation } from '../systems/Navigation';
 /** Scene event fired when an enemy dies, with the enemy as argument. */
 export const ENEMY_KILLED = 'enemy-killed';
 
-/** Scene event fired when a skill damages an enemy: (enemy, amount, skillId, dealt, showNumber). `dealt` excludes overkill. */
+/**
+ * Scene event fired when a skill damages an enemy: (enemy, amount, skillId, dealt, showNumber, playerIndex, flash).
+ * `dealt` excludes overkill; `playerIndex` is the player whose skill it was; `flash` says the enemy flashed white.
+ */
 export const ENEMY_DAMAGED = 'enemy-damaged';
 
 const HIJACK_TINT = 0xff5a7a;
+
+/** Last network id handed out (co-op: the host and the guest name enemies by it). Wraps at 16 bits. */
+let lastNetId = 0;
 
 /** Half the width of a bullet, for the clear-line check before shooting. */
 export const SHOT_RADIUS = 3;
@@ -19,10 +25,14 @@ export const SHOT_RADIUS = 3;
 export interface Infection {
   /** Game time when the infection runs out. Every new victim gets a fresh one. */
   expiresAt: number;
+  /** The Virus that made it (each player's Virus ticks and spreads only its own infections). */
+  source: object;
 }
 
 /** Pooled enemy. Never destroyed during a run: spawn() reuses it, kill() returns it to the pool. */
 export class Enemy extends Phaser.Physics.Arcade.Sprite {
+  /** Co-op: names this spawn over the network. A new one every spawn, so a pooled enemy coming back is a new enemy. */
+  netId = 0;
   hp = 0;
   /** Starting hp of this spawn (may differ from stats.hp), for health bars. */
   maxHp = 0;
@@ -67,6 +77,8 @@ export class Enemy extends Phaser.Physics.Arcade.Sprite {
   spawn(x: number, y: number, typeKey: string, hp?: number, scale?: { hp: number; damage: number }) {
     this.stats = ENEMIES[typeKey];
     this.typeKey = typeKey;
+    lastNetId = (lastNetId % 0xffff) + 1;
+    this.netId = lastNetId;
     lit(this);
     this.hp = this.maxHp = Math.round((hp ?? this.stats.hp) * (scale?.hp ?? 1));
     this.damageMult = scale?.damage ?? 1;
@@ -104,6 +116,30 @@ export class Enemy extends Phaser.Physics.Arcade.Sprite {
     this.clearTint();
   }
 
+  /** The enemy type (a key of ENEMIES). */
+  get enemyType() {
+    return this.typeKey;
+  }
+
+  /** True while the stun colour is on (the enemy is stunned). */
+  get stunVisual() {
+    return this.stunTinted;
+  }
+
+  /**
+   * Co-op guest: shows the stun and hijack the host reports. The guest never runs act(), so this is the only thing
+   * that changes the tint there (besides the hit flash).
+   */
+  applyRemote(stunned: boolean, hijacked: boolean) {
+    if (hijacked !== this.hijacked) this.setHijacked(hijacked);
+    if (hijacked || stunned === this.stunTinted) return;
+    if (stunned) this.applyStunTint();
+    else {
+      this.stunTinted = false;
+      this.clearTint();
+    }
+  }
+
   /** Keeps the walk animation facing the way the enemy moves (directional art only). */
   preUpdate(time: number, delta: number) {
     super.preUpdate(time, delta);
@@ -115,16 +151,19 @@ export class Enemy extends Phaser.Physics.Arcade.Sprite {
     if (this.anims.currentAnim?.key !== key) this.play(key, true);
   }
 
-  /** Multiplier on walking speed this frame (Proximity Sensors slows enemies near the player). */
+  /** Multiplier on walking speed this frame (Proximity Sensors slows enemies near a player). */
   private speedMult = 1;
 
   /**
    * Per-frame behaviour: swarm enemies come for the player through the streets, guards follow their aggro rules.
-   * `slow`: enemies within `radius` of the player walk `pct` percent slower.
+   * `player` is the player this enemy goes for (the nearest one); the flow field leads to the nearest player too.
+   * `speedMult` slows it down this frame (Proximity Sensors; 1 = full speed).
    */
-  act(playerX: number, playerY: number, time: number, nav: Navigation, decoy: { x: number; y: number } | null = null, slow: { pct: number; radius: number } | null = null) {
+  act(player: { x: number; y: number }, time: number, nav: Navigation, decoy: { x: number; y: number } | null = null, speedMult = 1) {
     if (this.hijacked) return; // Rootkit steers it
-    this.speedMult = slow && Phaser.Math.Distance.Between(this.x, this.y, playerX, playerY) <= slow.radius ? Math.max(0, 1 - slow.pct / 100) : 1;
+    const playerX = player.x;
+    const playerY = player.y;
+    this.speedMult = speedMult;
     if (time < this.stunnedUntil) {
       if (!this.stunTinted) this.applyStunTint();
       return this.setVelocity(0, 0);
@@ -170,7 +209,9 @@ export class Enemy extends Phaser.Physics.Arcade.Sprite {
    * The first shot of a chase comes one full cooldown after it starts, so there's time to react.
    * Buildings stop bullets, so it only fires with a clear line; otherwise it stays ready and fires as soon as it has one.
    */
-  shotAngle(time: number, playerX: number, playerY: number, nav: Navigation, decoy: { x: number; y: number } | null = null): number | null {
+  shotAngle(time: number, player: { x: number; y: number }, nav: Navigation, decoy: { x: number; y: number } | null = null): number | null {
+    let playerX = player.x;
+    let playerY = player.y;
     const ranged = this.stats.ranged;
     if (!ranged || this.hijacked) return null;
     // Swarm enemies shoot at the Rootkit decoy instead of the player while it lives.
@@ -266,26 +307,32 @@ export class Enemy extends Phaser.Physics.Arcade.Sprite {
     this.setVelocity(Math.cos(a) * speed, Math.sin(a) * speed);
   }
 
-  /** Returns true if this hit killed the enemy. `flash: false` is for damage over time. */
-  takeDamage(amount: number, flash = true, skillId?: string, showNumber = true): boolean {
+  /**
+   * Returns true if this hit killed the enemy. `flash: false` is for damage over time.
+   * `by` is the index of the player whose skill dealt it (for that player's run stats).
+   */
+  takeDamage(amount: number, flash = true, skillId?: string, showNumber = true, by = 0): boolean {
     // Attributed damage is counted in the run stats and gets a floating number (not for outright kills: showNumber = false).
-    if (skillId) this.scene.events.emit(ENEMY_DAMAGED, this, amount, skillId, Math.min(amount, Math.max(0, this.hp)), showNumber);
+    if (skillId) this.scene.events.emit(ENEMY_DAMAGED, this, amount, skillId, Math.min(amount, Math.max(0, this.hp)), showNumber, by, flash && amount < this.hp);
     this.hp -= amount;
     this.provoke();
     if (this.hp <= 0) {
       this.kill();
       return true;
     }
-    if (flash) {
-      this.setTint(0xffffff).setTintMode(Phaser.TintModes.FILL);
-      this.scene.time.delayedCall(60, () => {
-        if (!this.active) return;
-        this.clearTint();
-        if (this.hijacked) this.setTint(HIJACK_TINT).setTintMode(Phaser.TintModes.MULTIPLY);
-        else if (this.stunTinted) this.applyStunTint(); // still stunned: back to the stun colour
-      });
-    }
+    if (flash) this.flashHit();
     return false;
+  }
+
+  /** A short white flash for a hit, then back to the hijack or stun colour if it has one. */
+  flashHit() {
+    this.setTint(0xffffff).setTintMode(Phaser.TintModes.FILL);
+    this.scene.time.delayedCall(60, () => {
+      if (!this.active) return;
+      this.clearTint();
+      if (this.hijacked) this.setTint(HIJACK_TINT).setTintMode(Phaser.TintModes.MULTIPLY);
+      else if (this.stunTinted) this.applyStunTint(); // still stunned: back to the stun colour
+    });
   }
 
   /** Quietly back to the pool: no death event, so no drop, no XP and no Virus spread. For stragglers left far behind. */

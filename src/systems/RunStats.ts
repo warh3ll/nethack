@@ -21,14 +21,14 @@ export interface StatRow {
   amount: number;
 }
 
-/** Per-run numbers for the results screen: damage per skill, HP healed per source, distance walked. */
+/** Per-run numbers for the results screen: damage per skill, HP healed per source, distance walked. Only one player's (`playerIndex`). */
 export class RunStats {
   private damage = new Map<string, number>();
   private healing = new Map<string, number>();
   private distancePx = 0;
   private last: { x: number; y: number } | null = null;
 
-  constructor(scene: Phaser.Scene) {
+  constructor(scene: Phaser.Scene, private playerIndex = 0) {
     scene.events.on(ENEMY_DAMAGED, this.onDamage, this);
     scene.events.on(PLAYER_HEALED, this.onHeal, this);
     scene.events.once('shutdown', () => {
@@ -38,11 +38,13 @@ export class RunStats {
   }
 
   /** `dealt` is the damage that actually counted (not the overkill beyond the enemy's remaining HP). */
-  private onDamage(_enemy: Enemy, _amount: number, skillId: string, dealt: number) {
+  private onDamage(_enemy: Enemy, _amount: number, skillId: string, dealt: number, _showNumber: boolean, by = 0) {
+    if (by !== this.playerIndex) return;
     this.damage.set(skillId, (this.damage.get(skillId) ?? 0) + dealt);
   }
 
-  private onHeal(amount: number, sourceId: string) {
+  private onHeal(amount: number, sourceId: string, playerIndex = 0) {
+    if (playerIndex !== this.playerIndex) return;
     this.healing.set(sourceId, (this.healing.get(sourceId) ?? 0) + amount);
   }
 

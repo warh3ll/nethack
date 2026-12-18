@@ -95,13 +95,35 @@ export class Hack {
   /** Prompts still to come, with the progress at which each one appears. */
   private upcoming: { at: number; kind: PromptKind }[];
 
-  /** @param speed multiplier on how fast the upload runs (cyberware); decay and halts are unaffected. */
-  constructor(private speed = 1) {
+  constructor() {
     const count = randInt(HACK.promptCount.min, HACK.promptCount.max);
     // Each prompt kind at most once per hack.
     this.upcoming = shuffled(KINDS)
       .slice(0, count)
       .map((kind, i) => ({ at: (i + 1) / (count + 1), kind }));
+  }
+
+  /** Co-op: the state the guest needs to show this hack (progress, prompt, halt). */
+  toNet(): unknown[] {
+    const p = this.prompt;
+    return [this.progress, this.complete, this.haltMs, p ? [p.kind, p.text, p.typed, p.hits, p.hitsNeeded] : null];
+  }
+
+  /** Co-op guest: takes over the host's state. The prompt object stays the same while it is the same prompt (the touch panel keys on it). */
+  fromNet(n: unknown[]) {
+    const [progress, complete, haltMs, prompt] = n as [number, boolean, number, [PromptKind, string, number, number, number] | null];
+    this.progress = progress;
+    this.complete = complete;
+    this.haltMs = haltMs;
+    if (!prompt) {
+      this.prompt = null;
+    } else if (this.prompt?.kind === prompt[0] && this.prompt.text === prompt[1]) {
+      this.prompt.typed = prompt[2];
+      this.prompt.hits = prompt[3];
+      this.prompt.hitsNeeded = prompt[4];
+    } else {
+      this.prompt = { kind: prompt[0], text: prompt[1], typed: prompt[2], hits: prompt[3], hitsNeeded: prompt[4] };
+    }
   }
 
   /** True while taking damage has paused the progress. */
@@ -119,7 +141,8 @@ export class Hack {
     this.haltMs = Math.max(this.haltMs, ms);
   }
 
-  update(deltaMs: number, inRange: boolean) {
+  /** `speed`: multiplier on how fast the upload runs (hack-speed cyberware of whoever is at the server); decay and halts are unaffected. */
+  update(deltaMs: number, inRange: boolean, speed = 1) {
     if (this.complete) return;
     this.haltMs = Math.max(0, this.haltMs - deltaMs);
 
@@ -129,7 +152,7 @@ export class Hack {
     }
     if (this.prompt || this.haltMs > 0) return;
 
-    this.progress = Math.min(1, this.progress + (deltaMs * this.speed) / HACK.durationMs);
+    this.progress = Math.min(1, this.progress + (deltaMs * speed) / HACK.durationMs);
     const next = this.upcoming[0];
     if (next && this.progress >= next.at) {
       this.progress = next.at;
