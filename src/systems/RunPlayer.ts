@@ -29,6 +29,8 @@ export class RunPlayer {
   kills = 0;
   /** Game time of this player's next swarm spawn: every player has their own stream. */
   nextSpawnAt = 0;
+  /** Co-op: how long a standing teammate has been in this downed player's revive ring (ms). */
+  reviveMs = 0;
   /** This frame's commands, read once at the start of the frame. */
   cmd: PlayerCommands = idleCommands();
 

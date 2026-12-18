@@ -104,6 +104,15 @@ export const COOP = {
   roomCodeLength: 5,
   /** Joining gives up after this long without reaching the room. */
   joinTimeoutMs: 15000,
+  /**
+   * Downed and revive (GAME_DESIGN section 9b): at 0 HP a player goes down instead of dying. A standing teammate within
+   * this distance (px, centre to centre) of them for reviveMs raises them. Leaving the ring starts the revive over;
+   * taking damage doesn't. No bleed-out: a downed player waits as long as it takes. The run is lost when both are down.
+   */
+  reviveRadius: 30,
+  reviveMs: 5000,
+  /** A revived player comes back with this share of their max HP. */
+  reviveHpFraction: 0.3,
 }
 
 /** The map is a square centred on (0, 0). Straight edge to edge takes size / PLAYER.moveSpeed seconds (51 s); streets add about 30%. */

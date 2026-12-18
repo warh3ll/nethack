@@ -48,6 +48,8 @@ export interface GuestWorld {
   /** The host's upgrades (the guest's own are applied as they pick them, so the host's echo of those is skipped). */
   applyUpgrade: (u: Upgrade, rp: RunPlayer) => void;
   levelUpFx: (rp: RunPlayer, level: number) => void;
+  /** A downed player was raised (the burst; their HP comes with the update). */
+  revived: (rp: RunPlayer) => void;
   horde: (wave: number, of: number) => void;
   end: (won: boolean, bonus: number, credits: number) => void;
 }
@@ -162,6 +164,7 @@ export class GuestSync {
       rp.progression.xp = n.xp;
       rp.player.hp = n.hp;
       rp.player.shieldCharges = n.shield;
+      rp.reviveMs = n.revive;
     });
     const bodies = players.map((p) => p.player);
     this.w.objectives.applyNet(s.objectives, bodies);
@@ -321,6 +324,11 @@ export class GuestSync {
       case 'poleErr':
         this.w.objectives.playFx(ev[0], ev[1]);
         break;
+      case 'revive': {
+        const rp = players[ev[1]];
+        if (rp) this.w.revived(rp);
+        break;
+      }
       case 'atmCredit':
         this.w.atms.floatCredit(ev[1]);
         break;

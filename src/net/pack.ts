@@ -88,6 +88,7 @@ export function playerNet(rp: RunPlayer): PlayerNet {
     level: rp.progression.level,
     xp: rp.progression.xp,
     kills: rp.kills,
+    revive: Math.round(rp.reviveMs),
     skills,
   };
 }

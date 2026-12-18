@@ -38,6 +38,7 @@ import { Progression, type Upgrade } from '../systems/Progression';
 import { addButton } from '../ui/Button';
 import { CachePicker } from '../ui/CachePicker';
 import { ChoiceIndicator } from '../ui/ChoiceIndicator';
+import { ReviveRings } from '../effects/ReviveRings';
 import { LevelUpPicker } from '../ui/LevelUpPicker';
 import { ObjectiveMarker } from '../ui/ObjectiveMarker';
 import { ObjectivePanel } from '../ui/ObjectivePanel';
@@ -140,6 +141,9 @@ export class GameScene extends Phaser.Scene {
   /** Co-op: the highest level that has had its choice queued. */
   private levelsQueued = 1;
   private choiceIndicator: ChoiceIndicator | null = null;
+  /** Co-op: revive rings around downed players, and the line saying who is down. */
+  private reviveRings!: ReviveRings;
+  private downText!: Phaser.GameObjects.Text;
   /** Co-op: the open picker, closed if the run ends under it (nothing stops for it). */
   private picker: { destroy(): void } | null = null;
   /** Co-op (GAME_DESIGN section 9b): which side this screen is and the link to the other one; null in solo play. */
@@ -301,6 +305,12 @@ export class GameScene extends Phaser.Scene {
       .setDepth(100);
     this.placeClock(this.scale.width);
 
+    this.downText = this.add
+      .text(this.scale.width / 2, 0, '', { fontFamily: 'monospace', fontSize: '20px', color: '#5fe08a', align: 'center', stroke: '#05060a', strokeThickness: 4 })
+      .setOrigin(0.5, 0)
+      .setScrollFactor(0)
+      .setDepth(100);
+    this.reviveRings = new ReviveRings(this);
     this.skillBar = new SkillBar(this, this.progression);
     this.hordeAlert = new HordeAlert(this);
 
@@ -492,6 +502,7 @@ export class GameScene extends Phaser.Scene {
       },
       applyUpgrade: (u, rp) => this.applyUpgrade(u, rp),
       levelUpFx: (rp, level) => this.playLevelUp(rp, level),
+      revived: (rp) => this.reviveRings.burst(rp),
       horde: (wave, of) => this.hordeAlert.show(this.gameTime, wave, of),
       end: (won, bonus, credits) => this.endRun(won, { bonus, credits }),
     });
@@ -527,6 +538,7 @@ export class GameScene extends Phaser.Scene {
     me.cmd = this.acceptingInput() ? cmd : idleCommands();
     me.player.update(this.hostFrozen ? undefined : me.cmd, this.hostFrozen ? 0 : delta);
     this.objectives.tetherViewer();
+    this.reviveRings.update(this.players);
     this.guestSync!.sendInput(me.cmd, me.player.x, me.player.y);
     this.runStats.trackPosition(me.player.x, me.player.y);
     this.promptPanel.update(this.objectives.touchPrompt);
@@ -566,6 +578,7 @@ export class GameScene extends Phaser.Scene {
       rp.discharge?.update(this.gameTime);
       rp.slowRing?.setPosition(rp.player.x, rp.player.y);
     }
+    this.updateRevives(gameDelta);
     this.runStats.trackPosition(this.player.x, this.player.y);
     const actors: Actor[] = this.alivePlayers().map((rp) => ({ player: rp.player, cmd: rp.cmd }));
     this.openCaches(actors);
@@ -589,7 +602,31 @@ export class GameScene extends Phaser.Scene {
     this.minimap?.update();
 
     this.drawHud();
-    if (this.player.isDead && !this.gameOver) this.onPlayerDeath();
+    // Co-op: a player at 0 HP is only down; the run is lost when nobody is left standing.
+    const lost = this.players.length > 1 ? this.alivePlayers().length === 0 : this.player.isDead;
+    if (lost && !this.gameOver) this.onPlayerDeath();
+  }
+
+  /**
+   * Co-op (GAME_DESIGN section 9b): a standing teammate within COOP.reviveRadius of a downed player for COOP.reviveMs
+   * raises them. Stepping out starts it over; damage to the reviver doesn't.
+   */
+  private updateRevives(deltaMs: number) {
+    if (this.players.length < 2) return;
+    for (const rp of this.players) {
+      if (rp.alive) {
+        rp.reviveMs = 0;
+        continue;
+      }
+      const helped = this.players.some((o) => o !== rp && o.alive && Phaser.Math.Distance.Between(o.player.x, o.player.y, rp.player.x, rp.player.y) <= COOP.reviveRadius);
+      rp.reviveMs = helped ? rp.reviveMs + deltaMs : 0;
+      if (rp.reviveMs < COOP.reviveMs) continue;
+      rp.reviveMs = 0;
+      rp.player.revive(COOP.reviveHpFraction, this.gameTime);
+      this.reviveRings.burst(rp);
+      emitFx(this, ['revive', rp.index]);
+    }
+    this.reviveRings.update(this.players);
   }
 
   /**
@@ -1106,11 +1143,23 @@ export class GameScene extends Phaser.Scene {
     this.objectiveMarker.update();
     this.poiMarker?.update();
     this.teammateMarker?.update();
+    this.drawDownText();
     if (this.choiceIndicator) {
       const levels = this.choices.filter((c) => c.kind === 'level').length;
       this.choiceIndicator.setY(this.hud.y + this.hud.height + 8);
       this.choiceIndicator.update(levels, this.choices.length - levels, !!this.picker || this.paused);
     }
+  }
+
+  /** Co-op: says who is down and how a revive works, under the clock. */
+  private drawDownText() {
+    const mate = this.players.find((p) => p !== this.me);
+    const seconds = COOP.reviveMs / 1000;
+    let text = '';
+    if (mate && !this.gameOver && !this.me.alive && mate.alive) text = `YOU ARE DOWN\nP${mate.index + 1} can get you up: ${seconds} s standing by you`;
+    else if (mate && !this.gameOver && !mate.alive && this.me.alive) text = `P${mate.index + 1} IS DOWN\nstand by them for ${seconds} s to get them up`;
+    if (this.downText.text !== text) this.downText.setText(text).setColor(this.me.alive ? '#5fe08a' : '#ff2e88');
+    this.downText.setPosition(this.scale.width / 2, this.clockText.y + this.clockText.height + 8);
   }
 
   /**
@@ -1162,7 +1211,8 @@ export class GameScene extends Phaser.Scene {
 
       this.physics.add.overlap(rp.player, this.enemyBullets, (_p, b) => {
         const bullet = b as EnemyBullet;
-        if (!bullet.active) return;
+        // Shots pass over a downed player (they'd otherwise shield the teammate).
+        if (!bullet.active || !rp.alive) return;
         // Carbon Fiber Second Skin: a hit that would land may instead fly back at the shooter, doing no damage.
         const turned = rp.player.canBeHit(this.gameTime) && Math.random() < rp.stats.ricochetChance;
         if (turned) this.ricochet(bullet, rp); // reads the bullet's velocity, so before kill() stops it
@@ -1193,7 +1243,7 @@ export class GameScene extends Phaser.Scene {
       if (bullet.active && enemy.active && !enemy.hijacked) bullet.tryHit(enemy);
     });
     for (const rp of this.players) {
-      this.physics.add.overlap(rp.player, this.enemyBullets, (_p, b) => (b as EnemyBullet).kill());
+      this.physics.add.overlap(rp.player, this.enemyBullets, (_p, b) => rp.alive && (b as EnemyBullet).kill());
     }
     this.physics.add.overlap(this.enemyBullets, this.enemies, (a, b) => {
       const bullet = (a instanceof EnemyBullet ? a : b) as EnemyBullet;

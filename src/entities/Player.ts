@@ -91,6 +91,8 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
       this.playDeath();
       return;
     }
+    // Co-op: back on their feet after a revive (on a guest screen the HP that says so comes from the host).
+    this.deathStarted = false;
     if (!this.mirrored) {
       this.regenerate(deltaMs);
       this.updateShield(deltaMs);
@@ -173,6 +175,17 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
   /** Total time the death animation plus its hold take. */
   get deathDurationMs() {
     return (FRAME.count / PLAYER.deathFps) * 1000 + PLAYER.deathHoldMs;
+  }
+
+  /**
+   * Co-op: a teammate raised this downed player (GAME_DESIGN section 9b). They come back with `hpFraction` of their max
+   * HP and the usual short invulnerability after a hit, so they aren't downed again the same instant.
+   */
+  revive(hpFraction: number, now: number) {
+    this.hp = Math.max(1, Math.round(this.maxHp * hpFraction));
+    this.deathStarted = false;
+    this.invulnerableUntil = now + PLAYER.invulnerableMs;
+    this.setAlpha(1);
   }
 
   private playDeath() {

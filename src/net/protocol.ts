@@ -65,6 +65,8 @@ export interface PlayerNet {
   level: number;
   xp: number;
   kills: number;
+  /** Downed: how far a teammate's revive has got (ms, of COOP.reviveMs). */
+  revive: number;
   /** Lasting skill visuals by skill id: the drone's spot and reload, the synaptic hack's target and progress. */
   skills: Record<string, number[]>;
 }
@@ -151,6 +153,8 @@ export type NetFx =
   | ['srvErr', number]
   | ['poleErr', number]
   | ['atmCredit', number]
+  /** A downed player was raised: their index. */
+  | ['revive', number]
   /** The run is over: won, extraction bonus, the team's credits in the end (bonus included). */
   | ['end', boolean, number, number];
 
